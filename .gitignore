@@ -14,6 +14,9 @@ src-tauri/.cargo/config.toml
 
 # Logs & OS
 *.log
+*.DDF
+*.CAB
+~*
 .DS_Store
 Thumbs.db
 
