@@ -1,26 +1,62 @@
 @import "tailwindcss";
 
 :root {
-  --accent: #6366f1;
-  --accent-hover: #818cf8;
+  --accent: #2e7d5b;
+  --accent-hover: #3b9b72;
+  --accent-soft: rgba(46, 125, 91, 0.16);
+  --crimson: #c93b4b;
+  --crimson-hover: #e04f5f;
+  --crimson-soft: rgba(201, 59, 75, 0.16);
+  --amber: #d49a3a;
   --nexus-mono: "JetBrains Mono", "Cascadia Code", Consolas, monospace;
-  --bg-primary: #0f1117;
-  --bg-secondary: #151822;
-  --bg-tertiary: #1e2230;
-  --border-color: #272b3b;
-  --text-primary: #e2e8f0;
-  --text-secondary: #94a3b8;
-  --text-muted: #64748b;
+
+  /* Charcoal Black + Forest + Crimson Dark Default */
+  --bg-primary: #121414;
+  --bg-secondary: #181b1b;
+  --bg-tertiary: #202424;
+  --bg-elevated: #252a29;
+  --border-color: #2b302f;
+  --text-primary: #edf2ef;
+  --text-secondary: #a5b0aa;
+  --text-muted: #6d7872;
+}
+
+.theme-deep-moss {
+  --bg-primary: #0e1411;
+  --bg-secondary: #141c18;
+  --bg-tertiary: #1b2621;
+  --bg-elevated: #212e28;
+  --border-color: #283830;
+  --accent: #348f67;
+  --accent-hover: #43ab7d;
+}
+
+.theme-crimson-noir {
+  --bg-primary: #131112;
+  --bg-secondary: #1a1618;
+  --bg-tertiary: #241e20;
+  --bg-elevated: #2b2326;
+  --border-color: #352a2d;
+  --accent: #c93b4b;
+  --accent-hover: #e04f5f;
+  --accent-soft: rgba(201, 59, 75, 0.16);
 }
 
 .light {
-  --bg-primary: #ffffff;
-  --bg-secondary: #f8fafc;
-  --bg-tertiary: #f1f5f9;
-  --border-color: #e2e8f0;
-  --text-primary: #0f172a;
-  --text-secondary: #475569;
-  --text-muted: #94a3b8;
+  --bg-primary: #fafbf9;
+  --bg-secondary: #f2f4f1;
+  --bg-tertiary: #e6eae5;
+  --bg-elevated: #ffffff;
+  --border-color: #dde2dd;
+  --text-primary: #161b18;
+  --text-secondary: #4e5a54;
+  --text-muted: #7f8b85;
+  --accent: #236b4b;
+  --accent-hover: #2e7d5b;
+  --accent-soft: rgba(35, 107, 75, 0.12);
+  --crimson: #b82d3d;
+  --crimson-hover: #c93b4b;
+  --crimson-soft: rgba(184, 45, 61, 0.12);
 }
 
 html,
@@ -34,23 +70,39 @@ body,
   color: var(--text-primary);
 }
 
-/* Reading Mode Typography */
+/* Custom sleek scrollbars */
+::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: var(--border-color);
+  border-radius: 999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: var(--text-muted);
+}
+
+/* Reading Mode & Notion Block Typography */
 .nexus-reading {
   line-height: 1.75;
   color: var(--text-primary);
 }
 .nexus-reading h1 {
-  font-size: 1.85em;
+  font-size: 1.9em;
   font-weight: 700;
   margin: 0.75em 0 0.45em;
-  letter-spacing: -0.02em;
+  letter-spacing: -0.025em;
 }
 .nexus-reading h2 {
   font-size: 1.45em;
   font-weight: 700;
-  margin: 1.1em 0 0.4em;
+  margin: 1.15em 0 0.45em;
   border-bottom: 1px solid var(--border-color);
-  padding-bottom: 0.2em;
+  padding-bottom: 0.22em;
 }
 .nexus-reading h3 {
   font-size: 1.2em;
@@ -82,15 +134,62 @@ body,
 .nexus-reading blockquote {
   margin: 0.9em 0;
   border-left: 3px solid var(--accent);
-  padding-left: 1rem;
+  background: var(--accent-soft);
+  padding: 0.6rem 1rem;
+  border-radius: 0 8px 8px 0;
   color: var(--text-secondary);
-  font-style: italic;
+}
+.nexus-reading details {
+  margin: 0.8em 0;
+  border: 1px solid var(--border-color);
+  border-radius: 8px;
+  background: var(--bg-secondary);
+  padding: 0.55rem 0.9rem;
+}
+.nexus-reading details > summary {
+  cursor: pointer;
+  font-weight: 600;
+  color: var(--text-primary);
+  user-select: none;
+}
+.nexus-reading details[open] > summary {
+  margin-bottom: 0.5rem;
+  padding-bottom: 0.4rem;
+  border-bottom: 1px solid var(--border-color);
+}
+.nexus-reading .nexus-callout {
+  margin: 0.9em 0;
+  border-radius: 10px;
+  border: 1px solid var(--border-color);
+  border-left-width: 4px;
+  padding: 0.75rem 1rem;
+  background: var(--bg-secondary);
+}
+.nexus-reading .nexus-callout-info,
+.nexus-reading .nexus-callout-tip {
+  border-left-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 10%, var(--bg-secondary));
+}
+.nexus-reading .nexus-callout-warning {
+  border-left-color: var(--amber);
+  background: color-mix(in srgb, var(--amber) 10%, var(--bg-secondary));
+}
+.nexus-reading .nexus-callout-danger {
+  border-left-color: var(--crimson);
+  background: color-mix(in srgb, var(--crimson) 11%, var(--bg-secondary));
+}
+.nexus-reading .nexus-callout-title {
+  font-size: 0.85em;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  margin-bottom: 0.35rem;
 }
 .nexus-reading code {
   font-family: var(--nexus-mono);
   font-size: 0.88em;
   background: var(--bg-tertiary);
-  padding: 0.12em 0.38em;
+  padding: 0.14em 0.4em;
   border-radius: 4px;
 }
 .nexus-reading pre {
@@ -127,18 +226,18 @@ body,
   text-underline-offset: 2px;
 }
 .nexus-reading .nexus-wikilink {
-  color: var(--accent);
-  background: color-mix(in srgb, var(--accent) 14%, transparent);
-  padding: 0.08em 0.35em;
-  border-radius: 4px;
+  color: var(--accent-hover);
+  background: var(--accent-soft);
+  padding: 0.1em 0.4em;
+  border-radius: 5px;
   text-decoration: none;
   font-weight: 500;
 }
 .nexus-reading .nexus-wikilink:hover {
-  background: color-mix(in srgb, var(--accent) 24%, transparent);
+  background: color-mix(in srgb, var(--accent) 28%, transparent);
 }
 .nexus-reading .nexus-highlight {
-  background: rgba(250, 204, 21, 0.28);
+  background: rgba(212, 154, 58, 0.28);
   color: inherit;
   padding: 0.05em 0.25em;
   border-radius: 3px;

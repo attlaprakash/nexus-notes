@@ -7,6 +7,7 @@ import {
   ViewUpdate,
   keymap,
   lineNumbers as cmLineNumbers,
+  placeholder as cmPlaceholder,
 } from "@codemirror/view";
 import {
   defaultKeymap,
@@ -16,10 +17,7 @@ import {
 } from "@codemirror/commands";
 import { markdown, markdownLanguage } from "@codemirror/lang-markdown";
 import { languages } from "@codemirror/language-data";
-import {
-  HighlightStyle,
-  syntaxHighlighting,
-} from "@codemirror/language";
+import { HighlightStyle, syntaxHighlighting } from "@codemirror/language";
 import { tags as lezerTags } from "@lezer/highlight";
 import {
   autocompletion,
@@ -35,20 +33,60 @@ import {
   Edit3,
   Eye,
   FileCode2,
+  FileSpreadsheet,
   Heading,
   Highlighter,
+  Image as ImageIcon,
   ImagePlus,
   Italic,
   Link2,
+  Lock,
+  MoreHorizontal,
+  Palette,
   Quote,
+  Smile,
   Star,
   Strikethrough,
   Table,
-  FileSpreadsheet,
+  Unlock,
 } from "lucide-react";
+import {
+  STARTER_TEMPLATES,
+  renderStarterTemplate,
+} from "../data/templates";
 import { nexusApi } from "../services/tauriClient";
 import { useNexusStore } from "../store/useNexusStore";
 import type { FileEntry } from "../types/nexus";
+
+const PAGE_ICONS = ["📝", "🌿", "🔥", "💰", "🎂", "📅", "✅", "🚀", "💡", "📚", "📌", "❤️"];
+
+const COVER_PRESETS: Record<string, { label: string; style: string }> = {
+  forest: {
+    label: "Forest Mist",
+    style: "linear-gradient(120deg, #163628 0%, #2E7D5B 55%, #121414 100%)",
+  },
+  crimson: {
+    label: "Crimson Horizon",
+    style: "linear-gradient(120deg, #3A1218 0%, #C93B4B 55%, #121414 100%)",
+  },
+  charcoal: {
+    label: "Charcoal Grid",
+    style: "linear-gradient(120deg, #181B1B 0%, #2B302F 50%, #121414 100%)",
+  },
+  amber: {
+    label: "Amber Dusk",
+    style: "linear-gradient(120deg, #35250F 0%, #D49A3A 55%, #181B1B 100%)",
+  },
+};
+
+const TEXT_COLOR_SWATCHES = [
+  { name: "Forest Green", hex: "#3B9B72" },
+  { name: "Crimson Red", hex: "#E04F5F" },
+  { name: "Warm Amber", hex: "#D49A3A" },
+  { name: "Sky Blue", hex: "#38BDF8" },
+  { name: "Soft Mint", hex: "#A7F3D0" },
+  { name: "Muted Gray", hex: "#94A3B8" },
+];
 
 function flattenNoteNames(entries: FileEntry[]): Array<{ name: string; path: string }> {
   const out: Array<{ name: string; path: string }> = [];
@@ -68,10 +106,10 @@ const markdownHighlightStyle = HighlightStyle.define([
   { tag: lezerTags.strong, fontWeight: "700" },
   { tag: lezerTags.emphasis, fontStyle: "italic" },
   { tag: lezerTags.strikethrough, textDecoration: "line-through" },
-  { tag: lezerTags.monospace, fontFamily: "var(--nexus-mono)", color: "#a5b4fc" },
-  { tag: lezerTags.link, color: "#818cf8", textDecoration: "underline" },
-  { tag: lezerTags.quote, color: "#94a3b8", fontStyle: "italic" },
-  { tag: lezerTags.meta, color: "#64748b" },
+  { tag: lezerTags.monospace, fontFamily: "var(--nexus-mono)", color: "#7CC9A7" },
+  { tag: lezerTags.link, color: "#3B9B72", textDecoration: "underline" },
+  { tag: lezerTags.quote, color: "#A5B0AA", fontStyle: "italic" },
+  { tag: lezerTags.meta, color: "#6D7872" },
 ]);
 
 function createLivePreviewPlugin() {
@@ -96,7 +134,6 @@ function createLivePreviewPlugin() {
             const line = view.state.doc.lineAt(pos);
             const text = line.text;
 
-            // Highlight ==text==
             const hlRe = /==([^=\n]+)==/g;
             let m: RegExpExecArray | null;
             while ((m = hlRe.exec(text)) !== null) {
@@ -107,7 +144,6 @@ function createLivePreviewPlugin() {
               });
             }
 
-            // Wikilinks [[...]]
             const wlRe = /!?\[\[([^\]\n]+)\]\]/g;
             while ((m = wlRe.exec(text)) !== null) {
               ranges.push({
@@ -117,7 +153,6 @@ function createLivePreviewPlugin() {
               });
             }
 
-            // Tags #tag
             const tagRe = /(?:^|[\s,(])(#[A-Za-z][A-Za-z0-9_/-]*)/g;
             while ((m = tagRe.exec(text)) !== null) {
               const offset = m[0].indexOf("#");
@@ -168,7 +203,9 @@ export const MarkdownEditor: React.FC<MarkdownEditorProps> = ({ path }) => {
     openNote,
     createNote,
     toggleTaskCheckbox,
+    updateFrontmatter,
     jumpRequest,
+    completeOnboardingStep,
     setToast,
   } = useNexusStore();
 
@@ -176,11 +213,24 @@ export const MarkdownEditor: React.FC<MarkdownEditorProps> = ({ path }) => {
   const content = draftContentByPath[path] ?? note?.content ?? "";
   const isSaving = Boolean(savingPaths[path]);
 
+  const fm = (note?.frontmatter ?? {}) as Record<string, unknown>;
+  const pageIcon = typeof fm.icon === "string" ? fm.icon : "";
+  const pageCover = typeof fm.cover === "string" ? fm.cover : "";
+  const isFullWidth = Boolean(fm.fullWidth);
+  const pageFontStyle = typeof fm.fontStyle === "string" ? fm.fontStyle : "sans";
+  const isLocked = Boolean(fm.locked);
+
   const editorHostRef = useRef<HTMLDivElement>(null);
   const viewRef = useRef<EditorView | null>(null);
   const readingRef = useRef<HTMLDivElement>(null);
+
   const [templates, setTemplates] = useState<string[]>([]);
   const [templateMenuOpen, setTemplateMenuOpen] = useState(false);
+  const [colorMenuOpen, setColorMenuOpen] = useState(false);
+  const [customColorHex, setCustomColorHex] = useState("#3B9B72");
+  const [iconMenuOpen, setIconMenuOpen] = useState(false);
+  const [coverMenuOpen, setCoverMenuOpen] = useState(false);
+  const [pageMenuOpen, setPageMenuOpen] = useState(false);
   const [embedContents, setEmbedContents] = useState<Record<string, string>>({});
 
   const allNotes = useMemo(() => flattenNoteNames(fileTree), [fileTree]);
@@ -189,6 +239,14 @@ export const MarkdownEditor: React.FC<MarkdownEditorProps> = ({ path }) => {
     [bookmarks, path]
   );
 
+  const effectiveWidth = isFullWidth ? "100%" : `${settings.lineWidth}px`;
+  const effectiveFont =
+    pageFontStyle === "serif"
+      ? "Georgia, Cambria, 'Times New Roman', serif"
+      : pageFontStyle === "mono"
+      ? settings.monoFontFamily
+      : settings.fontFamily;
+
   useEffect(() => {
     nexusApi
       .listTemplates(settings.templatesFolder)
@@ -196,7 +254,7 @@ export const MarkdownEditor: React.FC<MarkdownEditorProps> = ({ path }) => {
       .catch(() => setTemplates([]));
   }, [settings.templatesFolder, fileTree]);
 
-  // Resolve embeds in reading mode (both markdown notes and image attachments)
+  // Resolve embeds in reading mode
   useEffect(() => {
     if (settings.editorMode !== "reading" || !note) return;
     const embeds = note.outgoingLinks.filter((l) => l.isEmbed);
@@ -223,7 +281,6 @@ export const MarkdownEditor: React.FC<MarkdownEditorProps> = ({ path }) => {
           const dataUrl = await nexusApi.readAttachmentDataUrl(candidate);
           setEmbedContents((prev) => ({ ...prev, [target]: `img::${dataUrl}` }));
         } catch {
-          // try root path
           try {
             const dataUrl = await nexusApi.readAttachmentDataUrl(target);
             setEmbedContents((prev) => ({
@@ -238,14 +295,56 @@ export const MarkdownEditor: React.FC<MarkdownEditorProps> = ({ path }) => {
     });
   }, [settings.editorMode, note, settings.attachmentsFolder]);
 
-  // Mount / rebuild CodeMirror 6 when mode/theme/settings/path change
+  // Mount / rebuild CodeMirror 6
   useEffect(() => {
     if (settings.editorMode === "reading" || !editorHostRef.current) return;
 
     const noteChoicesRef = allNotes;
     const tagChoicesRef = tags;
+    const todayIso = new Date().toISOString().slice(0, 10);
+
+    const slashItems = [
+      { label: "/h1", detail: "Large Heading", apply: "# " },
+      { label: "/h2", detail: "Medium Heading", apply: "## " },
+      { label: "/h3", detail: "Small Heading", apply: "### " },
+      { label: "/todo", detail: "To-do Checkbox", apply: "- [ ] " },
+      { label: "/callout-info", detail: "Forest Info Callout", apply: "> [!info] Note\n> " },
+      { label: "/callout-tip", detail: "Forest Tip Callout", apply: "> [!tip] Tip\n> " },
+      { label: "/callout-warning", detail: "Amber Warning Callout", apply: "> [!warning] Warning\n> " },
+      { label: "/callout-danger", detail: "Crimson Important Callout", apply: "> [!danger] Important\n> " },
+      { label: "/toggle", detail: "Collapsible Toggle Block", apply: "<details>\n<summary>Toggle title</summary>\n\nDetails here...\n</details>\n" },
+      { label: "/color-green", detail: "Forest Green Text", apply: '<span style="color:#3B9B72">text</span>' },
+      { label: "/color-crimson", detail: "Crimson Red Text", apply: '<span style="color:#E04F5F">text</span>' },
+      { label: "/highlight", detail: "Highlight Text", apply: "==highlighted==" },
+      { label: "/table", detail: "Markdown Table", apply: "| Column A | Column B |\n| --- | --- |\n| Value 1 | Value 2 |\n" },
+      { label: "/code", detail: "Code Block", apply: "```\n\n```" },
+      { label: "/quote", detail: "Blockquote", apply: "> " },
+      { label: "/divider", detail: "Horizontal Divider", apply: "\n---\n" },
+      { label: "/link", detail: "Link to Note [[...]]", apply: "[[" },
+      { label: "/date", detail: `Insert Today (${todayIso})`, apply: todayIso },
+    ];
 
     const completionSource = (ctx: CompletionContext) => {
+      const slashBefore = ctx.matchBefore(/(?:^|\s)\/[a-zA-Z0-9-]*$/);
+      if (slashBefore) {
+        const slashOffset = slashBefore.text.indexOf("/");
+        const from = slashBefore.from + slashOffset;
+        const query = slashBefore.text.slice(slashOffset).toLowerCase();
+        return {
+          from,
+          options: slashItems
+            .filter((item) => item.label.includes(query))
+            .map((item) => ({
+              label: item.label,
+              detail: item.detail,
+              apply: (view: EditorView, _c: unknown, f: number, t: number) => {
+                view.dispatch({ changes: { from: f, to: t, insert: item.apply } });
+                completeOnboardingStep("slash-commands");
+              },
+            })),
+        };
+      }
+
       const before = ctx.matchBefore(/(\[\[[^\]\n]*|#[A-Za-z0-9_/-]*)/);
       if (!before) return null;
       if (before.text.startsWith("[[")) {
@@ -297,6 +396,8 @@ export const MarkdownEditor: React.FC<MarkdownEditorProps> = ({ path }) => {
       history(),
       EditorView.lineWrapping,
       EditorState.tabSize.of(settings.tabSize),
+      EditorState.readOnly.of(isLocked),
+      cmPlaceholder("Type '/' for blocks & colors, '[[' to link a note, or start writing..."),
       markdown({ base: markdownLanguage, codeLanguages: languages }),
       syntaxHighlighting(markdownHighlightStyle),
       autocompletion({ override: [completionSource] }),
@@ -324,19 +425,19 @@ export const MarkdownEditor: React.FC<MarkdownEditorProps> = ({ path }) => {
           "&": {
             height: "100%",
             fontSize: `${settings.fontSize}px`,
-            fontFamily: settings.fontFamily,
+            fontFamily: effectiveFont,
             backgroundColor: "transparent",
             color: "var(--text-primary)",
           },
           ".cm-scroller": {
             overflow: "auto",
             fontFamily: "inherit",
-            lineHeight: "1.7",
+            lineHeight: "1.72",
           },
           ".cm-content": {
-            maxWidth: `${settings.lineWidth}px`,
+            maxWidth: effectiveWidth,
             margin: "0 auto",
-            padding: "24px 28px 120px 28px",
+            padding: "20px 28px 120px 28px",
           },
           ".cm-gutters": {
             backgroundColor: "transparent",
@@ -347,23 +448,23 @@ export const MarkdownEditor: React.FC<MarkdownEditorProps> = ({ path }) => {
             borderLeftColor: "var(--accent)",
           },
           ".cm-activeLine": {
-            backgroundColor: "rgba(128, 128, 160, 0.06)",
+            backgroundColor: "rgba(46, 125, 91, 0.06)",
           },
           ".cm-nexus-highlight": {
-            backgroundColor: "rgba(250, 204, 21, 0.25)",
+            backgroundColor: "rgba(212, 154, 58, 0.25)",
             borderRadius: "3px",
             padding: "0 2px",
           },
           ".cm-nexus-wikilink": {
-            color: "var(--accent)",
-            backgroundColor: "rgba(99, 102, 241, 0.12)",
+            color: "var(--accent-hover)",
+            backgroundColor: "var(--accent-soft)",
             borderRadius: "4px",
-            padding: "1px 3px",
+            padding: "1px 4px",
             cursor: "pointer",
           },
           ".cm-nexus-tag": {
-            color: "#38bdf8",
-            backgroundColor: "rgba(56, 189, 248, 0.12)",
+            color: "#E04F5F",
+            backgroundColor: "rgba(201, 59, 75, 0.14)",
             borderRadius: "999px",
             padding: "1px 6px",
             fontSize: "0.9em",
@@ -432,14 +533,14 @@ export const MarkdownEditor: React.FC<MarkdownEditorProps> = ({ path }) => {
     settings.editorMode,
     settings.theme,
     settings.fontSize,
-    settings.fontFamily,
-    settings.lineWidth,
+    effectiveFont,
+    effectiveWidth,
     settings.lineNumbers,
     settings.tabSize,
     settings.spellcheck,
+    isLocked,
   ]);
 
-  // Sync external content updates (e.g., task toggle, frontmatter update) into CodeMirror
   useEffect(() => {
     const view = viewRef.current;
     if (!view) return;
@@ -451,7 +552,6 @@ export const MarkdownEditor: React.FC<MarkdownEditorProps> = ({ path }) => {
     }
   }, [content]);
 
-  // Handle jump-to-line requests from Outline / Backlinks
   useEffect(() => {
     if (!jumpRequest || jumpRequest.path !== path) return;
     const view = viewRef.current;
@@ -468,11 +568,11 @@ export const MarkdownEditor: React.FC<MarkdownEditorProps> = ({ path }) => {
     view.focus();
   }, [jumpRequest, path]);
 
-  const applySnippet = (before: string, after = "", placeholder = "") => {
+  const applySnippet = (before: string, after = "", placeholderText = "") => {
     const view = viewRef.current;
     if (!view) return;
     const { from, to } = view.state.selection.main;
-    const selected = view.state.sliceDoc(from, to) || placeholder;
+    const selected = view.state.sliceDoc(from, to) || placeholderText;
     view.dispatch({
       changes: { from, to, insert: `${before}${selected}${after}` },
       selection: {
@@ -530,7 +630,16 @@ export const MarkdownEditor: React.FC<MarkdownEditorProps> = ({ path }) => {
     URL.revokeObjectURL(url);
   };
 
-  // Enhance Reading mode DOM interactions (wikilinks, task checkboxes, embeds)
+  const updateNoteMeta = async (patch: Record<string, unknown>) => {
+    const nextFm = { ...fm, ...patch };
+    for (const k of Object.keys(nextFm)) {
+      if (nextFm[k] === "" || nextFm[k] === null || nextFm[k] === undefined) {
+        delete nextFm[k];
+      }
+    }
+    await updateFrontmatter(path, nextFm);
+  };
+
   const handleReadingClick = (e: React.MouseEvent<HTMLDivElement>) => {
     const target = e.target as HTMLElement;
     const linkEl = target.closest(".nexus-wikilink") as HTMLElement | null;
@@ -566,7 +675,6 @@ export const MarkdownEditor: React.FC<MarkdownEditorProps> = ({ path }) => {
     }
   };
 
-  // Populate embeds inside Reading mode after HTML renders
   useEffect(() => {
     if (settings.editorMode !== "reading" || !readingRef.current) return;
     const embedEls = readingRef.current.querySelectorAll<HTMLElement>(".nexus-embed");
@@ -584,11 +692,16 @@ export const MarkdownEditor: React.FC<MarkdownEditorProps> = ({ path }) => {
     });
   }, [settings.editorMode, note?.htmlPreview, embedContents]);
 
+  const coverBg =
+    COVER_PRESETS[pageCover]?.style ??
+    (pageCover.startsWith("linear-gradient") || pageCover.startsWith("#")
+      ? pageCover
+      : "");
+
   return (
     <div className="flex h-full flex-col bg-[var(--bg-primary)]">
       {/* Editor Header / Toolbar */}
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-color)] bg-[var(--bg-secondary)] px-3 py-1.5">
-        {/* Formatting buttons */}
         <div className="flex flex-wrap items-center gap-0.5">
           <button
             type="button"
@@ -630,6 +743,71 @@ export const MarkdownEditor: React.FC<MarkdownEditorProps> = ({ path }) => {
           >
             <Highlighter className="h-3.5 w-3.5" />
           </button>
+
+          {/* Custom Text Color Picker */}
+          <div className="relative">
+            <button
+              type="button"
+              title="Text Color"
+              onClick={() => setColorMenuOpen((v) => !v)}
+              className="rounded p-1.5 text-[var(--text-secondary)] hover:bg-[var(--bg-tertiary)] hover:text-[var(--text-primary)]"
+            >
+              <Palette className="h-3.5 w-3.5" />
+            </button>
+            {colorMenuOpen && (
+              <div className="absolute left-0 top-8 z-30 w-56 rounded-xl border border-[var(--border-color)] bg-[var(--bg-secondary)] p-2.5 shadow-xl">
+                <div className="mb-1.5 text-[10px] font-semibold uppercase text-[var(--text-muted)]">
+                  Apply Text Color
+                </div>
+                <div className="grid grid-cols-2 gap-1">
+                  {TEXT_COLOR_SWATCHES.map((sw) => (
+                    <button
+                      key={sw.hex}
+                      type="button"
+                      onClick={() => {
+                        setColorMenuOpen(false);
+                        applySnippet(
+                          `<span style="color:${sw.hex}">`,
+                          "</span>",
+                          "colored text"
+                        );
+                      }}
+                      className="flex items-center gap-1.5 rounded px-2 py-1 text-left text-[11px] hover:bg-[var(--bg-tertiary)]"
+                    >
+                      <span
+                        style={{ backgroundColor: sw.hex }}
+                        className="h-3 w-3 rounded-full"
+                      />
+                      <span>{sw.name}</span>
+                    </button>
+                  ))}
+                </div>
+                <div className="mt-2 flex items-center gap-1.5 border-t border-[var(--border-color)] pt-2">
+                  <input
+                    type="color"
+                    value={customColorHex}
+                    onChange={(e) => setCustomColorHex(e.target.value)}
+                    className="h-6 w-7 cursor-pointer rounded bg-transparent"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setColorMenuOpen(false);
+                      applySnippet(
+                        `<span style="color:${customColorHex}">`,
+                        "</span>",
+                        "colored text"
+                      );
+                    }}
+                    className="flex-1 rounded bg-[var(--accent)] px-2 py-1 text-[11px] font-medium text-white"
+                  >
+                    Apply Custom
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+
           <button
             type="button"
             title="Checklist"
@@ -640,8 +818,8 @@ export const MarkdownEditor: React.FC<MarkdownEditorProps> = ({ path }) => {
           </button>
           <button
             type="button"
-            title="Blockquote"
-            onClick={() => applySnippet("> ", "", "Quote")}
+            title="Blockquote / Callout"
+            onClick={() => applySnippet("> [!info] Note\n> ", "", "Callout text")}
             className="rounded p-1.5 text-[var(--text-secondary)] hover:bg-[var(--bg-tertiary)] hover:text-[var(--text-primary)]"
           >
             <Quote className="h-3.5 w-3.5" />
@@ -682,6 +860,7 @@ export const MarkdownEditor: React.FC<MarkdownEditorProps> = ({ path }) => {
             <input type="file" onChange={handleUploadAttachment} className="hidden" />
           </label>
 
+          {/* Templates Dropdown */}
           <div className="relative">
             <button
               type="button"
@@ -692,35 +871,51 @@ export const MarkdownEditor: React.FC<MarkdownEditorProps> = ({ path }) => {
               <FileSpreadsheet className="h-3.5 w-3.5" />
             </button>
             {templateMenuOpen && (
-              <div className="absolute left-0 top-8 z-30 w-56 rounded-lg border border-[var(--border-color)] bg-[var(--bg-secondary)] p-1.5 shadow-xl">
+              <div className="absolute left-0 top-8 z-30 w-64 rounded-xl border border-[var(--border-color)] bg-[var(--bg-secondary)] p-1.5 shadow-xl">
                 <div className="px-2 py-1 text-[10px] font-semibold uppercase text-[var(--text-muted)]">
-                  Templates ({settings.templatesFolder}/)
+                  Starter Templates
                 </div>
-                {templates.length === 0 ? (
-                  <div className="px-2 py-2 text-xs text-[var(--text-muted)]">
-                    No templates found in {settings.templatesFolder}/.
-                  </div>
-                ) : (
-                  templates.map((tpl) => (
-                    <button
-                      key={tpl}
-                      type="button"
-                      onClick={() => handleInsertTemplate(tpl)}
-                      className="block w-full truncate rounded px-2 py-1 text-left text-xs hover:bg-[var(--bg-tertiary)]"
-                    >
-                      {tpl.split("/").pop()?.replace(/\.md$/i, "")}
-                    </button>
-                  ))
+                {STARTER_TEMPLATES.map((tpl) => (
+                  <button
+                    key={tpl.id}
+                    type="button"
+                    onClick={() => {
+                      setTemplateMenuOpen(false);
+                      applySnippet(renderStarterTemplate(tpl, note?.title));
+                    }}
+                    className="flex w-full items-center gap-2 rounded px-2 py-1 text-left text-xs hover:bg-[var(--bg-tertiary)]"
+                  >
+                    <span>{tpl.icon}</span>
+                    <span className="truncate">{tpl.name}</span>
+                  </button>
+                ))}
+                {templates.length > 0 && (
+                  <>
+                    <div className="my-1 border-t border-[var(--border-color)]" />
+                    <div className="px-2 py-1 text-[10px] font-semibold uppercase text-[var(--text-muted)]">
+                      Vault Templates ({settings.templatesFolder}/)
+                    </div>
+                    {templates.map((tpl) => (
+                      <button
+                        key={tpl}
+                        type="button"
+                        onClick={() => handleInsertTemplate(tpl)}
+                        className="block w-full truncate rounded px-2 py-1 text-left text-xs hover:bg-[var(--bg-tertiary)]"
+                      >
+                        {tpl.split("/").pop()?.replace(/\.md$/i, "")}
+                      </button>
+                    ))}
+                  </>
                 )}
               </div>
             )}
           </div>
         </div>
 
-        {/* Mode Switcher & Actions */}
-        <div className="flex items-center gap-2">
+        {/* Mode Switcher & Page Options */}
+        <div className="flex items-center gap-1.5">
           <span className="text-[11px] text-[var(--text-muted)]">
-            {isSaving ? "Saving..." : "Saved"}
+            {isSaving ? "Saving..." : isLocked ? "Locked" : "Saved"}
           </span>
 
           <div className="flex rounded-md border border-[var(--border-color)] bg-[var(--bg-primary)] p-0.5 text-[11px]">
@@ -768,11 +963,11 @@ export const MarkdownEditor: React.FC<MarkdownEditorProps> = ({ path }) => {
             }}
             className={`rounded p-1.5 transition ${
               isBookmarked
-                ? "text-amber-400"
+                ? "text-[#D49A3A]"
                 : "text-[var(--text-secondary)] hover:bg-[var(--bg-tertiary)]"
             }`}
           >
-            <Star className={`h-3.5 w-3.5 ${isBookmarked ? "fill-amber-400" : ""}`} />
+            <Star className={`h-3.5 w-3.5 ${isBookmarked ? "fill-[#D49A3A]" : ""}`} />
           </button>
 
           <button
@@ -783,6 +978,188 @@ export const MarkdownEditor: React.FC<MarkdownEditorProps> = ({ path }) => {
           >
             <Download className="h-3.5 w-3.5" />
           </button>
+
+          {/* Notion-Style Page Customization Menu */}
+          <div className="relative">
+            <button
+              type="button"
+              title="Page Style & Width"
+              onClick={() => setPageMenuOpen((v) => !v)}
+              className="rounded p-1.5 text-[var(--text-secondary)] hover:bg-[var(--bg-tertiary)] hover:text-[var(--text-primary)]"
+            >
+              <MoreHorizontal className="h-3.5 w-3.5" />
+            </button>
+            {pageMenuOpen && (
+              <div className="absolute right-0 top-8 z-30 w-56 rounded-xl border border-[var(--border-color)] bg-[var(--bg-secondary)] p-2.5 text-xs shadow-xl space-y-2.5">
+                <div>
+                  <div className="mb-1 text-[10px] font-semibold uppercase text-[var(--text-muted)]">
+                    Font Style
+                  </div>
+                  <div className="grid grid-cols-3 gap-1">
+                    {(["sans", "serif", "mono"] as const).map((fs) => (
+                      <button
+                        key={fs}
+                        type="button"
+                        onClick={() => updateNoteMeta({ fontStyle: fs })}
+                        className={`rounded py-1 capitalize ${
+                          pageFontStyle === fs
+                            ? "bg-[var(--accent)] text-white"
+                            : "bg-[var(--bg-primary)] text-[var(--text-secondary)]"
+                        }`}
+                      >
+                        {fs}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                <label className="flex items-center justify-between border-t border-[var(--border-color)] pt-2">
+                  <span>Full Width Page</span>
+                  <input
+                    type="checkbox"
+                    checked={isFullWidth}
+                    onChange={(e) =>
+                      updateNoteMeta({ fullWidth: e.target.checked })
+                    }
+                    className="accent-[var(--accent)]"
+                  />
+                </label>
+                <button
+                  type="button"
+                  onClick={() => {
+                    updateNoteMeta({ locked: !isLocked });
+                    setPageMenuOpen(false);
+                  }}
+                  className="flex w-full items-center justify-between rounded bg-[var(--bg-primary)] px-2.5 py-1.5 hover:bg-[var(--bg-tertiary)]"
+                >
+                  <span>{isLocked ? "Unlock Page" : "Lock Page"}</span>
+                  {isLocked ? (
+                    <Unlock className="h-3.5 w-3.5 text-[#C93B4B]" />
+                  ) : (
+                    <Lock className="h-3.5 w-3.5" />
+                  )}
+                </button>
+              </div>
+            )}
+          </div>
+        </div>
+      </div>
+
+      {/* Notion-Style Cover Banner & Page Controls Strip */}
+      <div className="relative shrink-0 border-b border-[var(--border-color)]/60">
+        {coverBg && (
+          <div
+            style={{ background: coverBg }}
+            className="h-20 w-full transition-all"
+          />
+        )}
+        <div
+          style={{ maxWidth: effectiveWidth }}
+          className="mx-auto flex flex-wrap items-center justify-between gap-2 px-7 py-2"
+        >
+          <div className="flex items-center gap-2">
+            {pageIcon && <span className="text-xl leading-none">{pageIcon}</span>}
+
+            <div className="relative">
+              <button
+                type="button"
+                onClick={() => setIconMenuOpen((v) => !v)}
+                className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] text-[var(--text-muted)] hover:bg-[var(--bg-tertiary)] hover:text-[var(--text-primary)]"
+              >
+                <Smile className="h-3 w-3" /> {pageIcon ? "Icon" : "Add Icon"}
+              </button>
+              {iconMenuOpen && (
+                <div className="absolute left-0 top-7 z-30 flex w-56 flex-wrap gap-1 rounded-xl border border-[var(--border-color)] bg-[var(--bg-secondary)] p-2 shadow-xl">
+                  {PAGE_ICONS.map((ic) => (
+                    <button
+                      key={ic}
+                      type="button"
+                      onClick={() => {
+                        updateNoteMeta({ icon: ic });
+                        setIconMenuOpen(false);
+                      }}
+                      className="rounded p-1.5 text-base hover:bg-[var(--bg-tertiary)]"
+                    >
+                      {ic}
+                    </button>
+                  ))}
+                  {pageIcon && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        updateNoteMeta({ icon: "" });
+                        setIconMenuOpen(false);
+                      }}
+                      className="w-full rounded py-1 text-[11px] text-[#E04F5F] hover:bg-[var(--bg-tertiary)]"
+                    >
+                      Remove Icon
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
+
+            <div className="relative">
+              <button
+                type="button"
+                onClick={() => setCoverMenuOpen((v) => !v)}
+                className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] text-[var(--text-muted)] hover:bg-[var(--bg-tertiary)] hover:text-[var(--text-primary)]"
+              >
+                <ImageIcon className="h-3 w-3" />{" "}
+                {pageCover ? "Cover" : "Add Cover"}
+              </button>
+              {coverMenuOpen && (
+                <div className="absolute left-0 top-7 z-30 w-56 rounded-xl border border-[var(--border-color)] bg-[var(--bg-secondary)] p-2 shadow-xl space-y-1.5">
+                  {Object.entries(COVER_PRESETS).map(([key, val]) => (
+                    <button
+                      key={key}
+                      type="button"
+                      onClick={() => {
+                        updateNoteMeta({ cover: key });
+                        setCoverMenuOpen(false);
+                      }}
+                      className="flex w-full items-center gap-2 rounded px-2 py-1 text-left text-xs hover:bg-[var(--bg-tertiary)]"
+                    >
+                      <span
+                        style={{ background: val.style }}
+                        className="h-3.5 w-6 rounded"
+                      />
+                      <span>{val.label}</span>
+                    </button>
+                  ))}
+                  {pageCover && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        updateNoteMeta({ cover: "" });
+                        setCoverMenuOpen(false);
+                      }}
+                      className="w-full rounded py-1 text-[11px] text-[#E04F5F] hover:bg-[var(--bg-tertiary)]"
+                    >
+                      Remove Cover
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+            {typeof fm.status === "string" && (
+              <span className="rounded-full bg-[var(--accent-soft)] px-2 py-0.5 text-[var(--accent)]">
+                {fm.status}
+              </span>
+            )}
+            {typeof fm.date === "string" && (
+              <span className="rounded-full bg-[var(--crimson-soft)] px-2 py-0.5 text-[#E04F5F]">
+                {fm.date}
+              </span>
+            )}
+            {fm.amount !== undefined && (
+              <span className="rounded-full bg-[var(--bg-tertiary)] px-2 py-0.5 text-[#D49A3A]">
+                ${String(fm.amount)}
+              </span>
+            )}
+          </div>
         </div>
       </div>
 
@@ -791,13 +1168,12 @@ export const MarkdownEditor: React.FC<MarkdownEditorProps> = ({ path }) => {
         <div className="flex-1 overflow-y-auto px-7 py-6">
           <div
             style={{
-              maxWidth: `${settings.lineWidth}px`,
+              maxWidth: effectiveWidth,
               fontSize: `${settings.fontSize}px`,
-              fontFamily: settings.fontFamily,
+              fontFamily: effectiveFont,
             }}
             className="mx-auto"
           >
-            {/* Frontmatter Properties Banner */}
             {note && Object.keys(note.frontmatter ?? {}).length > 0 && (
               <div className="mb-5 rounded-lg border border-[var(--border-color)] bg-[var(--bg-secondary)] p-3">
                 <div className="mb-1.5 flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">

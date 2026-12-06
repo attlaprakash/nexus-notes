@@ -112,9 +112,9 @@ export const QuickSwitcher: React.FC = () => {
             >
               <span className="flex items-center gap-2 truncate">
                 {f.extension === "canvas" ? (
-                  <LayoutDashboard className="h-3.5 w-3.5 text-emerald-400" />
+                  <LayoutDashboard className="h-3.5 w-3.5 text-[#3B9B72]" />
                 ) : (
-                  <FileText className="h-3.5 w-3.5 text-indigo-400" />
+                  <FileText className="h-3.5 w-3.5 text-[var(--accent)]" />
                 )}
                 <span className="font-medium">
                   {f.name.replace(/\.(md|canvas)$/i, "")}

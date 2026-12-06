@@ -1,14 +1,18 @@
 import React, { useState } from "react";
 import {
   Bookmark,
+  Calendar,
   CalendarDays,
   FileText,
   Folder,
   FolderTree,
   GitFork,
   Hash,
+  HelpCircle,
+  Home,
   Search,
   Settings,
+  Table2,
   Trash2,
 } from "lucide-react";
 import { nexusApi } from "../services/tauriClient";
@@ -26,6 +30,7 @@ export const LeftSidebar: React.FC = () => {
     openNote,
     openCanvas,
     openDailyNote,
+    openDatabaseTab,
     openSpecialTab,
     removeBookmark,
     updateSettings,
@@ -65,88 +70,107 @@ export const LeftSidebar: React.FC = () => {
     window.addEventListener("mouseup", onUp);
   };
 
+  const ribbonBtn = (
+    active: boolean,
+    title: string,
+    onClick: () => void,
+    icon: React.ReactNode
+  ) => (
+    <button
+      type="button"
+      title={title}
+      onClick={onClick}
+      className={`relative flex h-8 w-8 items-center justify-center rounded-lg transition ${
+        active
+          ? "bg-[var(--accent-soft)] text-[var(--accent)]"
+          : "text-[var(--text-muted)] hover:bg-[var(--bg-tertiary)] hover:text-[var(--text-primary)]"
+      }`}
+    >
+      {active && (
+        <span className="absolute -left-1.5 top-1.5 bottom-1.5 w-0.5 rounded-r bg-[var(--accent)]" />
+      )}
+      {icon}
+    </button>
+  );
+
   return (
     <div className="relative flex h-full shrink-0 border-r border-[var(--border-color)] bg-[var(--bg-secondary)]">
-      {/* Left Ribbon */}
-      <div className="flex w-11 shrink-0 flex-col items-center justify-between border-r border-[var(--border-color)] bg-[var(--bg-primary)] py-2">
+      {/* Left Activity Ribbon */}
+      <div className="flex w-12 shrink-0 flex-col items-center justify-between border-r border-[var(--border-color)] bg-[var(--bg-primary)] py-2.5">
         <div className="flex flex-col items-center gap-1.5">
-          <button
-            type="button"
-            title="File Explorer"
-            onClick={() => setLeftSidebarView("files")}
-            className={`rounded-md p-2 transition ${
-              leftSidebarView === "files"
-                ? "bg-[var(--accent)]/20 text-[var(--accent)]"
-                : "text-[var(--text-muted)] hover:bg-[var(--bg-tertiary)] hover:text-[var(--text-primary)]"
-            }`}
-          >
+          {ribbonBtn(
+            leftSidebarView === "files",
+            "Files & Folders",
+            () => setLeftSidebarView("files"),
             <FolderTree className="h-4 w-4" />
-          </button>
-          <button
-            type="button"
-            title="Search Notes"
-            onClick={() => setLeftSidebarView("search")}
-            className={`rounded-md p-2 transition ${
-              leftSidebarView === "search"
-                ? "bg-[var(--accent)]/20 text-[var(--accent)]"
-                : "text-[var(--text-muted)] hover:bg-[var(--bg-tertiary)] hover:text-[var(--text-primary)]"
-            }`}
-          >
+          )}
+          {ribbonBtn(
+            leftSidebarView === "search",
+            "Full-Text Search",
+            () => setLeftSidebarView("search"),
             <Search className="h-4 w-4" />
-          </button>
-          <button
-            type="button"
-            title="Bookmarks"
-            onClick={() => setLeftSidebarView("bookmarks")}
-            className={`rounded-md p-2 transition ${
-              leftSidebarView === "bookmarks"
-                ? "bg-[var(--accent)]/20 text-[var(--accent)]"
-                : "text-[var(--text-muted)] hover:bg-[var(--bg-tertiary)] hover:text-[var(--text-primary)]"
-            }`}
-          >
+          )}
+          {ribbonBtn(
+            leftSidebarView === "bookmarks",
+            "Bookmarks",
+            () => setLeftSidebarView("bookmarks"),
             <Bookmark className="h-4 w-4" />
-          </button>
-          <button
-            type="button"
-            title="Tags"
-            onClick={() => setLeftSidebarView("tags")}
-            className={`rounded-md p-2 transition ${
-              leftSidebarView === "tags"
-                ? "bg-[var(--accent)]/20 text-[var(--accent)]"
-                : "text-[var(--text-muted)] hover:bg-[var(--bg-tertiary)] hover:text-[var(--text-primary)]"
-            }`}
-          >
+          )}
+          {ribbonBtn(
+            leftSidebarView === "tags",
+            "Tags Explorer",
+            () => setLeftSidebarView("tags"),
             <Hash className="h-4 w-4" />
-          </button>
+          )}
 
-          <div className="my-1 w-5 border-t border-[var(--border-color)]" />
+          <div className="my-1.5 w-6 border-t border-[var(--border-color)]" />
 
-          <button
-            type="button"
-            title="Open Today's Daily Note"
-            onClick={() => openDailyNote()}
-            className="rounded-md p-2 text-[var(--text-muted)] transition hover:bg-[var(--bg-tertiary)] hover:text-[var(--text-primary)]"
-          >
+          {ribbonBtn(
+            false,
+            "Home Hub & Getting Started",
+            () => openSpecialTab("home", "Start Here"),
+            <Home className="h-4 w-4" />
+          )}
+          {ribbonBtn(
+            false,
+            "Today's Daily Note",
+            () => openDailyNote(),
             <CalendarDays className="h-4 w-4" />
-          </button>
-          <button
-            type="button"
-            title="Open Global Knowledge Graph"
-            onClick={() => openSpecialTab("graph", "Knowledge Graph")}
-            className="rounded-md p-2 text-[var(--text-muted)] transition hover:bg-[var(--bg-tertiary)] hover:text-[var(--text-primary)]"
-          >
+          )}
+          {ribbonBtn(
+            false,
+            "Calendar & Events",
+            () => openSpecialTab("calendar", "Calendar"),
+            <Calendar className="h-4 w-4 text-[#C93B4B]" />
+          )}
+          {ribbonBtn(
+            false,
+            "Vault Database (Table / Board / Finance)",
+            () => openDatabaseTab(""),
+            <Table2 className="h-4 w-4" />
+          )}
+          {ribbonBtn(
+            false,
+            "Knowledge Graph",
+            () => openSpecialTab("graph", "Knowledge Graph"),
             <GitFork className="h-4 w-4" />
-          </button>
+          )}
         </div>
 
-        <button
-          type="button"
-          title="Settings"
-          onClick={() => openSpecialTab("settings", "Settings")}
-          className="rounded-md p-2 text-[var(--text-muted)] transition hover:bg-[var(--bg-tertiary)] hover:text-[var(--text-primary)]"
-        >
-          <Settings className="h-4 w-4" />
-        </button>
+        <div className="flex flex-col items-center gap-1.5">
+          {ribbonBtn(
+            false,
+            "Help Articles & Tutorials",
+            () => openSpecialTab("help", "Help & Guides"),
+            <HelpCircle className="h-4 w-4 text-[var(--accent)]" />
+          )}
+          {ribbonBtn(
+            false,
+            "Settings & Customization",
+            () => openSpecialTab("settings", "Settings"),
+            <Settings className="h-4 w-4" />
+          )}
+        </div>
       </div>
 
       {/* Active Panel */}
@@ -182,9 +206,9 @@ export const LeftSidebar: React.FC = () => {
                       className="flex flex-1 items-center gap-2 truncate text-left text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
                     >
                       {bm.itemType === "folder" ? (
-                        <Folder className="h-3.5 w-3.5 shrink-0 text-amber-400" />
+                        <Folder className="h-3.5 w-3.5 shrink-0 text-[#D49A3A]" />
                       ) : (
-                        <FileText className="h-3.5 w-3.5 shrink-0 text-indigo-400" />
+                        <FileText className="h-3.5 w-3.5 shrink-0 text-[var(--accent)]" />
                       )}
                       <span className="truncate">{bm.title}</span>
                     </button>
@@ -192,7 +216,7 @@ export const LeftSidebar: React.FC = () => {
                       type="button"
                       title="Remove bookmark"
                       onClick={() => removeBookmark(bm.id)}
-                      className="opacity-0 group-hover:opacity-100 rounded p-0.5 text-[var(--text-muted)] hover:text-rose-400"
+                      className="opacity-0 group-hover:opacity-100 rounded p-0.5 text-[var(--text-muted)] hover:text-[#E04F5F]"
                     >
                       <Trash2 className="h-3 w-3" />
                     </button>

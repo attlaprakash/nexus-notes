@@ -24,8 +24,13 @@ static SCRIPT_TAG_RE: Lazy<Regex> = Lazy::new(|| {
     Regex::new(r"(?is)<script[^>]*>.*?</script>|<iframe[^>]*>.*?</iframe>|<object[^>]*>.*?</object>|<embed[^>]*>.*?</embed>|<style[^>]*>.*?</style>").expect("valid script regex")
 });
 
-static ON_EVENT_RE: Lazy<Regex> = Lazy::new(|| {
-    Regex::new(r#"(?i)\son[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)"#).expect("valid event attr regex")
+static CALLOUT_RE: Lazy<Regex> = Lazy::new(|| {
+    Regex::new(r"(?is)<blockquote>\s*<p>\[!(info|tip|warning|danger|note|important)\]\s*([^\n<]*)(.*?)</p>(.*?)</blockquote>")
+        .expect("valid callout regex")
+});
+
+static JS_URL_RE: Lazy<Regex> = Lazy::new(|| {
+    Regex::new(r"(?i)javascript\s*:").expect("valid js url regex")
 });
 
 pub fn slugify_heading(text: &str) -> String {
@@ -490,6 +495,10 @@ where
     result
 }
 
+static ON_EVENT_RE: Lazy<Regex> = Lazy::new(|| {
+    Regex::new(r#"(?i)\son[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)"#).expect("valid event attr regex")
+});
+
 pub fn render_markdown_to_html(body: &str) -> String {
     let preprocessed = preprocess_obsidian_syntax(body);
     let mut options = Options::empty();
@@ -503,9 +512,39 @@ pub fn render_markdown_to_html(body: &str) -> String {
     let mut raw_html = String::new();
     html::push_html(&mut raw_html, parser);
 
-    // Sanitize dangerous tags and inline event handlers
-    let no_scripts = SCRIPT_TAG_RE.replace_all(&raw_html, "");
-    let safe_html = ON_EVENT_RE.replace_all(&no_scripts, "");
+    // Transform > [!type] Title blockquotes into styled Notion/Obsidian callouts
+    let with_callouts = CALLOUT_RE.replace_all(&raw_html, |caps: &regex::Captures| {
+        let raw_kind = caps[1].to_ascii_lowercase();
+        let kind = match raw_kind.as_str() {
+            "tip" => "tip",
+            "warning" => "warning",
+            "danger" | "important" => "danger",
+            _ => "info",
+        };
+        let title_raw = caps[2].trim();
+        let title = if title_raw.is_empty() {
+            kind.to_ascii_uppercase()
+        } else {
+            title_raw.to_string()
+        };
+        let first_para_rest = caps[3].trim();
+        let trailing_blocks = caps[4].trim();
+        let mut inner = String::new();
+        if !first_para_rest.is_empty() {
+            inner.push_str(&format!("<p>{first_para_rest}</p>"));
+        }
+        if !trailing_blocks.is_empty() {
+            inner.push_str(trailing_blocks);
+        }
+        format!(
+            "<div class=\"nexus-callout nexus-callout-{kind}\"><div class=\"nexus-callout-title\">{title}</div><div class=\"nexus-callout-body\">{inner}</div></div>"
+        )
+    });
+
+    // Sanitize dangerous tags, inline event handlers, and javascript: URIs
+    let no_scripts = SCRIPT_TAG_RE.replace_all(&with_callouts, "");
+    let no_events = ON_EVENT_RE.replace_all(&no_scripts, "");
+    let safe_html = JS_URL_RE.replace_all(&no_events, "blocked:");
     safe_html.into_owned()
 }
 
@@ -642,5 +681,15 @@ Also check `[[Ignored Link]]` and #knowledge-graph ^para-1
             updated,
             "Link to [[New Note|Alias]] and [[New Note#Intro]] and `[[Old Note]]`."
         );
+    }
+
+    #[test]
+    fn renders_callouts_and_sanitizes_scripts() {
+        let md = "> [!danger] Deadline\n> Pay invoice today\n\n<span style=\"color:#2E7D5B\">Forest</span> <script>alert(1)</script>";
+        let html = render_markdown_to_html(md);
+        assert!(html.contains("nexus-callout-danger"));
+        assert!(html.contains("Deadline"));
+        assert!(html.contains("#2E7D5B"));
+        assert!(!html.contains("<script>"));
     }
 }

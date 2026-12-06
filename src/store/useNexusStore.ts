@@ -18,7 +18,9 @@ export type RightSidebarView = "backlinks" | "outline" | "properties" | "local-g
 
 const DEFAULT_SETTINGS: WorkspaceSettings = {
   theme: "dark",
-  accentColor: "#6366f1",
+  themePreset: "charcoal-forest",
+  accentColor: "#2E7D5B",
+  secondaryAccentColor: "#C93B4B",
   fontSize: 15,
   fontFamily: "Inter, -apple-system, BlinkMacSystemFont, sans-serif",
   monoFontFamily: "'JetBrains Mono', 'Cascadia Code', Consolas, monospace",
@@ -49,6 +51,7 @@ const DEFAULT_SETTINGS: WorkspaceSettings = {
     dailyNote: "Ctrl+D",
     toggleSearch: "Ctrl+Shift+F",
     toggleGraph: "Ctrl+G",
+    toggleCalendar: "Ctrl+Shift+C",
     toggleMode: "Ctrl+E",
     saveNote: "Ctrl+S",
     toggleLeftSidebar: "Ctrl+\\",
@@ -57,6 +60,8 @@ const DEFAULT_SETTINGS: WorkspaceSettings = {
   enabledPlugins: ["reading-stats", "pomodoro-timer", "focus-mode"],
   pluginConfigs: {},
   customCss: "",
+  onboardingCompletedSteps: [],
+  onboardingDismissed: false,
 };
 
 interface NexusState {
@@ -99,7 +104,9 @@ interface NexusState {
 
   openNote: (path: string, opts?: { pane?: PaneId; line?: number }) => Promise<void>;
   openCanvas: (path: string, pane?: PaneId) => void;
-  openSpecialTab: (kind: Exclude<TabKind, "note" | "canvas">, title: string, pane?: PaneId) => void;
+  openDatabaseTab: (folderPath: string, pane?: PaneId) => void;
+  openSpecialTab: (kind: Exclude<TabKind, "note" | "canvas" | "database">, title: string, pane?: PaneId) => void;
+  completeOnboardingStep: (stepId: string) => void;
   setActiveTab: (pane: PaneId, tabId: string) => void;
   closeTab: (pane: PaneId, tabId: string) => void;
   toggleSplitPane: () => void;
@@ -384,6 +391,37 @@ export const useNexusStore = create<NexusState>((set, get) => ({
       const nextTabs = existing.some((t) => t.id === tabId)
         ? existing
         : [...existing, tab];
+      const completed = [...(s.settings.onboardingCompletedSteps ?? [])];
+      if (kind === "graph" && !completed.includes("graph")) completed.push("graph");
+      if (kind === "calendar" && !completed.includes("calendar")) completed.push("calendar");
+      const nextSettings: WorkspaceSettings = {
+        ...s.settings,
+        [key]: nextTabs,
+        [activeKey]: tabId,
+        splitPaneEnabled:
+          pane === "secondary" ? true : s.settings.splitPaneEnabled,
+        onboardingCompletedSteps: completed,
+      };
+      persistSettingsDebounced(nextSettings);
+      return { activePane: pane, settings: nextSettings };
+    });
+  },
+
+  openDatabaseTab: (folderPath, explicitPane) => {
+    const pane = explicitPane ?? get().activePane;
+    const norm = folderPath.trim();
+    const tabId = makeTabId("database", norm || "__root__");
+    const title = norm ? `${norm.split("/").pop()} Board` : "Vault Database";
+    const tab: WorkspaceTab = { id: tabId, kind: "database", path: norm, title };
+
+    set((s) => {
+      const key = pane === "primary" ? "openTabs" : "secondaryTabs";
+      const activeKey =
+        pane === "primary" ? "activeTabId" : "secondaryActiveTabId";
+      const existing = s.settings[key];
+      const nextTabs = existing.some((t) => t.id === tabId)
+        ? existing
+        : [...existing, tab];
       const nextSettings: WorkspaceSettings = {
         ...s.settings,
         [key]: nextTabs,
@@ -393,6 +431,19 @@ export const useNexusStore = create<NexusState>((set, get) => ({
       };
       persistSettingsDebounced(nextSettings);
       return { activePane: pane, settings: nextSettings };
+    });
+  },
+
+  completeOnboardingStep: (stepId) => {
+    set((s) => {
+      const curr = s.settings.onboardingCompletedSteps ?? [];
+      if (curr.includes(stepId)) return s;
+      const nextSettings = {
+        ...s.settings,
+        onboardingCompletedSteps: [...curr, stepId],
+      };
+      persistSettingsDebounced(nextSettings);
+      return { settings: nextSettings };
     });
   },
 

@@ -2,7 +2,9 @@ import { invoke } from "@tauri-apps/api/core";
 import type {
   BackupPayload,
   BookmarkItem,
+  CalendarEntry,
   FileEntry,
+  FolderDatabaseSummary,
   GraphData,
   IntegrityReport,
   NoteDocument,
@@ -130,4 +132,14 @@ export const nexusApi = {
 
   importMarkdownFiles: (files: Array<[string, string]>) =>
     invoke<string[]>("import_markdown_files", { files }),
+
+  listDatabaseRecords: (folderPrefix?: string | null) =>
+    invoke<FolderDatabaseSummary>("list_database_records", {
+      folderPrefix: folderPrefix ?? null,
+    }),
+
+  getCalendarEntries: () => invoke<CalendarEntry[]>("get_calendar_entries"),
+
+  rescheduleNoteDate: (path: string, newDate: string) =>
+    invoke<NoteDocument>("reschedule_note_date", { path, newDate }),
 };

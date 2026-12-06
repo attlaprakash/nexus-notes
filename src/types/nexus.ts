@@ -123,7 +123,22 @@ export interface VaultStats {
   attachmentCount: number;
 }
 
-export type TabKind = "note" | "graph" | "canvas" | "search" | "settings";
+export type TabKind =
+  | "note"
+  | "graph"
+  | "canvas"
+  | "search"
+  | "settings"
+  | "home"
+  | "help"
+  | "calendar"
+  | "database";
+
+export type ThemePreset =
+  | "charcoal-forest"
+  | "deep-moss"
+  | "crimson-noir"
+  | "warm-paper";
 
 export interface WorkspaceTab {
   id: string;
@@ -136,7 +151,9 @@ export type EditorMode = "source" | "live" | "reading";
 
 export interface WorkspaceSettings {
   theme: "dark" | "light";
+  themePreset: ThemePreset;
   accentColor: string;
+  secondaryAccentColor: string;
   fontSize: number;
   fontFamily: string;
   monoFontFamily: string;
@@ -164,6 +181,8 @@ export interface WorkspaceSettings {
   enabledPlugins: string[];
   pluginConfigs: Record<string, unknown>;
   customCss: string;
+  onboardingCompletedSteps: string[];
+  onboardingDismissed: boolean;
 }
 
 export interface IntegrityReport {
@@ -193,6 +212,51 @@ export interface RenameResult {
   oldPath: string;
   newPath: string;
   updatedNotes: string[];
+}
+
+export interface TaskItem {
+  lineNumber: number;
+  text: string;
+  checked: boolean;
+  taskIndex: number;
+}
+
+export interface DatabaseRecord {
+  path: string;
+  title: string;
+  folder: string;
+  frontmatter: Record<string, unknown>;
+  tags: string[];
+  tasks: TaskItem[];
+  tasksTotal: number;
+  tasksDone: number;
+  excerpt: string;
+  wordCount: number;
+  updatedAt: string;
+}
+
+export interface FolderDatabaseSummary {
+  records: DatabaseRecord[];
+  totalBudget: number;
+  totalAmount: number;
+  totalIncome: number;
+  totalExpense: number;
+  netBalance: number;
+  totalTasks: number;
+  completedTasks: number;
+}
+
+export interface CalendarEntry {
+  path: string;
+  title: string;
+  date: string;
+  eventTime: string | null;
+  dateType: string;
+  amount: number | null;
+  status: string | null;
+  paid: boolean | null;
+  icon: string | null;
+  tasks: TaskItem[];
 }
 
 export interface VaultInitResult {

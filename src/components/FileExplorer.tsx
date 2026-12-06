@@ -14,6 +14,7 @@ import {
   Pencil,
   Search,
   Star,
+  Table2,
   Trash2,
   Upload,
 } from "lucide-react";
@@ -36,6 +37,7 @@ export const FileExplorer: React.FC = () => {
     setFolderExpanded,
     openNote,
     openCanvas,
+    openDatabaseTab,
     createNote,
     createFolder,
     createCanvasFile,
@@ -165,16 +167,16 @@ export const FileExplorer: React.FC = () => {
 
     const icon = entry.isDir ? (
       isExpanded ? (
-        <FolderOpen className="h-3.5 w-3.5 shrink-0 text-amber-400/90" />
+        <FolderOpen className="h-3.5 w-3.5 shrink-0 text-[#D49A3A]" />
       ) : (
-        <Folder className="h-3.5 w-3.5 shrink-0 text-amber-400/80" />
+        <Folder className="h-3.5 w-3.5 shrink-0 text-[#D49A3A]/85" />
       )
     ) : entry.extension === "canvas" ? (
-      <LayoutDashboard className="h-3.5 w-3.5 shrink-0 text-emerald-400" />
+      <LayoutDashboard className="h-3.5 w-3.5 shrink-0 text-[#3B9B72]" />
     ) : entry.extension === "md" ? (
-      <FileText className="h-3.5 w-3.5 shrink-0 text-indigo-400" />
+      <FileText className="h-3.5 w-3.5 shrink-0 text-[var(--accent)]" />
     ) : (
-      <ImageIcon className="h-3.5 w-3.5 shrink-0 text-sky-400" />
+      <ImageIcon className="h-3.5 w-3.5 shrink-0 text-[#C93B4B]" />
     );
 
     return (
@@ -219,9 +221,9 @@ export const FileExplorer: React.FC = () => {
           style={{ paddingLeft: `${depth * 14 + 8}px` }}
           className={`group flex cursor-pointer items-center gap-1.5 rounded-md py-1 pr-2 text-[13px] transition-colors select-none ${
             isDropTarget
-              ? "bg-indigo-500/25 ring-1 ring-indigo-400"
+              ? "bg-[var(--accent-soft)] ring-1 ring-[var(--accent)]"
               : isActive
-              ? "bg-[var(--accent)]/20 text-[var(--text-primary)] font-medium"
+              ? "bg-[var(--accent-soft)] text-[var(--text-primary)] font-medium"
               : "text-[var(--text-secondary)] hover:bg-[var(--bg-tertiary)] hover:text-[var(--text-primary)]"
           }`}
         >
@@ -494,6 +496,16 @@ export const FileExplorer: React.FC = () => {
                 className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-xs hover:bg-[var(--bg-tertiary)]"
               >
                 <LayoutDashboard className="h-3.5 w-3.5" /> New Canvas Here
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  openDatabaseTab(contextMenu.entry.path);
+                  setContextMenu(null);
+                }}
+                className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-xs text-[var(--accent)] hover:bg-[var(--bg-tertiary)]"
+              >
+                <Table2 className="h-3.5 w-3.5" /> Open as Database / Board
               </button>
               <div className="my-1 border-t border-[var(--border-color)]" />
             </>

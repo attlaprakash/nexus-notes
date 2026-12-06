@@ -1,11 +1,14 @@
 import React from "react";
 import {
+  Calendar,
   CalendarDays,
   Columns2,
   Command,
   FilePlus,
   FolderOpen,
   GitFork,
+  HelpCircle,
+  Home,
   Moon,
   PanelLeft,
   PanelRight,
@@ -48,53 +51,59 @@ export const TitleTabsBar: React.FC = () => {
   };
 
   return (
-    <header className="flex h-10 shrink-0 items-center justify-between border-b border-[var(--border-color)] bg-[var(--bg-secondary)] px-2.5">
+    <header className="flex h-11 shrink-0 items-center justify-between border-b border-[var(--border-color)] bg-[var(--bg-secondary)] px-3">
       {/* Left controls + Brand */}
-      <div className="flex items-center gap-1.5">
+      <div className="flex items-center gap-2">
         <button
           type="button"
           title="Toggle Left Sidebar"
           onClick={() =>
             updateSettings({ leftSidebarOpen: !settings.leftSidebarOpen })
           }
-          className="rounded p-1.5 text-[var(--text-secondary)] hover:bg-[var(--bg-tertiary)] hover:text-[var(--text-primary)]"
+          className="rounded-md p-1.5 text-[var(--text-secondary)] transition hover:bg-[var(--bg-tertiary)] hover:text-[var(--text-primary)]"
         >
           <PanelLeft className="h-4 w-4" />
         </button>
 
-        <div className="flex items-center gap-2 px-1">
-          <div className="flex h-5 w-5 items-center justify-center rounded bg-[var(--accent)] text-[11px] font-bold text-white">
+        <button
+          type="button"
+          onClick={() => openSpecialTab("home", "Start Here")}
+          className="flex items-center gap-2 rounded-md px-1.5 py-1 transition hover:bg-[var(--bg-tertiary)]"
+          title="Open Home Hub & Getting Started"
+        >
+          <div className="flex h-6 w-6 items-center justify-center rounded-md bg-gradient-to-br from-[#2E7D5B] to-[#1D4E39] text-xs font-bold text-white shadow-sm ring-1 ring-[#C93B4B]/40">
             N
           </div>
           <span className="text-xs font-semibold tracking-tight text-[var(--text-primary)]">
             Nexus Notes
           </span>
-        </div>
+        </button>
 
         <button
           type="button"
           title="Switch Vault Folder"
           onClick={handleChooseVault}
-          className="hidden sm:inline-flex items-center gap-1 rounded border border-[var(--border-color)] bg-[var(--bg-primary)] px-2 py-0.5 text-[11px] text-[var(--text-secondary)] hover:border-[var(--accent)] hover:text-[var(--text-primary)]"
+          className="hidden sm:inline-flex items-center gap-1.5 rounded-md border border-[var(--border-color)] bg-[var(--bg-primary)] px-2.5 py-1 text-[11px] text-[var(--text-secondary)] transition hover:border-[var(--accent)] hover:text-[var(--text-primary)]"
         >
-          <FolderOpen className="h-3 w-3" />
+          <FolderOpen className="h-3 w-3 text-[#2E7D5B]" />
           <span className="max-w-36 truncate">
             {stats?.vaultName ?? "Vault"}
           </span>
         </button>
       </div>
 
-      {/* Center Quick Actions */}
-      <div className="flex items-center gap-1">
+      {/* Center Navigation & Quick Search */}
+      <div className="flex items-center gap-1.5">
         <button
           type="button"
           title={`Quick Switcher (${settings.keybindings.quickSwitcher})`}
           onClick={() => setQuickSwitcherOpen(true)}
-          className="inline-flex items-center gap-1.5 rounded-md border border-[var(--border-color)] bg-[var(--bg-primary)] px-3 py-1 text-xs text-[var(--text-muted)] hover:border-[var(--accent)] hover:text-[var(--text-primary)]"
+          className="inline-flex items-center gap-2 rounded-lg border border-[var(--border-color)] bg-[var(--bg-primary)] px-3 py-1 text-xs text-[var(--text-muted)] transition hover:border-[var(--accent)] hover:text-[var(--text-primary)]"
         >
-          <Search className="h-3 w-3" />
-          <span>Quick Switcher...</span>
-          <kbd className="rounded bg-[var(--bg-tertiary)] px-1 text-[10px]">
+          <Search className="h-3.5 w-3.5 text-[var(--accent)]" />
+          <span className="hidden md:inline">Jump to note or create...</span>
+          <span className="md:hidden">Search...</span>
+          <kbd className="rounded bg-[var(--bg-tertiary)] px-1.5 py-0.5 text-[10px] text-[var(--text-secondary)]">
             {settings.keybindings.quickSwitcher}
           </kbd>
         </button>
@@ -103,14 +112,25 @@ export const TitleTabsBar: React.FC = () => {
           type="button"
           title={`Command Palette (${settings.keybindings.commandPalette})`}
           onClick={() => setCommandPaletteOpen(true)}
-          className="rounded p-1.5 text-[var(--text-secondary)] hover:bg-[var(--bg-tertiary)] hover:text-[var(--text-primary)]"
+          className="inline-flex items-center gap-1 rounded-md border border-[var(--border-color)] bg-[var(--bg-primary)] px-2 py-1 text-[11px] text-[var(--text-secondary)] transition hover:border-[var(--accent)] hover:text-[var(--text-primary)]"
         >
-          <Command className="h-3.5 w-3.5" />
+          <Command className="h-3 w-3" />
+          <span className="hidden lg:inline">Commands</span>
         </button>
       </div>
 
       {/* Right actions */}
       <div className="flex items-center gap-1">
+        <button
+          type="button"
+          title="Start Here / Home Hub"
+          onClick={() => openSpecialTab("home", "Start Here")}
+          className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium text-[var(--text-secondary)] transition hover:bg-[var(--bg-tertiary)] hover:text-[var(--text-primary)]"
+        >
+          <Home className="h-3.5 w-3.5 text-[var(--accent)]" />
+          <span className="hidden xl:inline">Home</span>
+        </button>
+
         <button
           type="button"
           title="New Note"
@@ -119,27 +139,37 @@ export const TitleTabsBar: React.FC = () => {
               .toISOString()
               .replace(/[:.]/g, "-")
               .slice(0, 19);
-            createNote(`Untitled-${stamp}.md`);
+            createNote(`Note-${stamp}.md`);
           }}
-          className="rounded p-1.5 text-[var(--text-secondary)] hover:bg-[var(--bg-tertiary)] hover:text-[var(--text-primary)]"
+          className="inline-flex items-center gap-1 rounded-md bg-[var(--accent)] px-2.5 py-1 text-[11px] font-medium text-white transition hover:bg-[var(--accent-hover)]"
         >
           <FilePlus className="h-3.5 w-3.5" />
+          <span className="hidden sm:inline">New Note</span>
         </button>
 
         <button
           type="button"
           title="Today's Daily Note"
           onClick={() => openDailyNote()}
-          className="rounded p-1.5 text-[var(--text-secondary)] hover:bg-[var(--bg-tertiary)] hover:text-[var(--text-primary)]"
+          className="rounded-md p-1.5 text-[var(--text-secondary)] transition hover:bg-[var(--bg-tertiary)] hover:text-[var(--text-primary)]"
         >
           <CalendarDays className="h-3.5 w-3.5" />
         </button>
 
         <button
           type="button"
+          title="Open Calendar"
+          onClick={() => openSpecialTab("calendar", "Calendar")}
+          className="rounded-md p-1.5 text-[var(--text-secondary)] transition hover:bg-[var(--bg-tertiary)] hover:text-[#C93B4B]"
+        >
+          <Calendar className="h-3.5 w-3.5" />
+        </button>
+
+        <button
+          type="button"
           title="Knowledge Graph"
           onClick={() => openSpecialTab("graph", "Knowledge Graph")}
-          className="rounded p-1.5 text-[var(--text-secondary)] hover:bg-[var(--bg-tertiary)] hover:text-[var(--text-primary)]"
+          className="rounded-md p-1.5 text-[var(--text-secondary)] transition hover:bg-[var(--bg-tertiary)] hover:text-[var(--text-primary)]"
         >
           <GitFork className="h-3.5 w-3.5" />
         </button>
@@ -148,9 +178,9 @@ export const TitleTabsBar: React.FC = () => {
           type="button"
           title="Toggle Split Pane"
           onClick={() => toggleSplitPane()}
-          className={`rounded p-1.5 transition ${
+          className={`rounded-md p-1.5 transition ${
             settings.splitPaneEnabled
-              ? "bg-[var(--accent)]/20 text-[var(--accent)]"
+              ? "bg-[var(--accent-soft)] text-[var(--accent)]"
               : "text-[var(--text-secondary)] hover:bg-[var(--bg-tertiary)] hover:text-[var(--text-primary)]"
           }`}
         >
@@ -161,7 +191,7 @@ export const TitleTabsBar: React.FC = () => {
           <button
             type="button"
             onClick={toggleZenMode}
-            className="rounded bg-[var(--accent)]/20 px-2 py-0.5 text-[11px] font-medium text-[var(--accent)]"
+            className="rounded-md bg-[#C93B4B]/20 px-2 py-0.5 text-[11px] font-medium text-[#E04F5F]"
           >
             Exit Zen
           </button>
@@ -169,13 +199,25 @@ export const TitleTabsBar: React.FC = () => {
 
         <button
           type="button"
-          title="Toggle Theme"
-          onClick={() =>
+          title="Help & Beginner Guides"
+          onClick={() => openSpecialTab("help", "Help & Guides")}
+          className="rounded-md p-1.5 text-[var(--text-secondary)] transition hover:bg-[var(--bg-tertiary)] hover:text-[var(--accent)]"
+        >
+          <HelpCircle className="h-3.5 w-3.5" />
+        </button>
+
+        <button
+          type="button"
+          title="Toggle Dark / Light Theme"
+          onClick={() => {
+            const nextTheme = settings.theme === "dark" ? "light" : "dark";
             updateSettings({
-              theme: settings.theme === "dark" ? "light" : "dark",
-            })
-          }
-          className="rounded p-1.5 text-[var(--text-secondary)] hover:bg-[var(--bg-tertiary)] hover:text-[var(--text-primary)]"
+              theme: nextTheme,
+              themePreset:
+                nextTheme === "light" ? "warm-paper" : "charcoal-forest",
+            });
+          }}
+          className="rounded-md p-1.5 text-[var(--text-secondary)] transition hover:bg-[var(--bg-tertiary)] hover:text-[var(--text-primary)]"
         >
           {settings.theme === "dark" ? (
             <Sun className="h-3.5 w-3.5" />
@@ -186,9 +228,9 @@ export const TitleTabsBar: React.FC = () => {
 
         <button
           type="button"
-          title="Settings"
+          title="Settings & Customization"
           onClick={() => openSpecialTab("settings", "Settings")}
-          className="rounded p-1.5 text-[var(--text-secondary)] hover:bg-[var(--bg-tertiary)] hover:text-[var(--text-primary)]"
+          className="rounded-md p-1.5 text-[var(--text-secondary)] transition hover:bg-[var(--bg-tertiary)] hover:text-[var(--text-primary)]"
         >
           <Settings className="h-3.5 w-3.5" />
         </button>
@@ -199,7 +241,7 @@ export const TitleTabsBar: React.FC = () => {
           onClick={() =>
             updateSettings({ rightSidebarOpen: !settings.rightSidebarOpen })
           }
-          className="rounded p-1.5 text-[var(--text-secondary)] hover:bg-[var(--bg-tertiary)] hover:text-[var(--text-primary)]"
+          className="rounded-md p-1.5 text-[var(--text-secondary)] transition hover:bg-[var(--bg-tertiary)] hover:text-[var(--text-primary)]"
         >
           <PanelRight className="h-4 w-4" />
         </button>

@@ -8,8 +8,9 @@ pub mod vault;
 
 use crate::error::{NexusError, NexusResult};
 use crate::models::{
-    BackupPayload, BookmarkItem, FileEntry, GraphData, IntegrityReport, NoteDocument, RenameResult,
-    SearchHit, SearchQuery, TagCount, VaultStats, WorkspaceSettings,
+    BackupPayload, BookmarkItem, CalendarEntry, FileEntry, FolderDatabaseSummary, GraphData,
+    IntegrityReport, NoteDocument, RenameResult, SearchHit, SearchQuery, TagCount, VaultStats,
+    WorkspaceSettings,
 };
 use crate::vault::VaultEngine;
 use notify::RecommendedWatcher;
@@ -389,6 +390,31 @@ async fn import_markdown_files(
     eng.import_markdown_files(files).await
 }
 
+#[tauri::command]
+async fn list_database_records(
+    state: State<'_, AppState>,
+    folder_prefix: Option<String>,
+) -> NexusResult<FolderDatabaseSummary> {
+    let eng = state.get_engine().await?;
+    eng.list_database_records(folder_prefix.as_deref()).await
+}
+
+#[tauri::command]
+async fn get_calendar_entries(state: State<'_, AppState>) -> NexusResult<Vec<CalendarEntry>> {
+    let eng = state.get_engine().await?;
+    eng.get_calendar_entries().await
+}
+
+#[tauri::command]
+async fn reschedule_note_date(
+    state: State<'_, AppState>,
+    path: String,
+    new_date: String,
+) -> NexusResult<NoteDocument> {
+    let eng = state.get_engine().await?;
+    eng.reschedule_note_date(&path, &new_date).await
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tracing_subscriber::fmt()
@@ -437,6 +463,9 @@ pub fn run() {
             export_backup,
             import_backup,
             import_markdown_files,
+            list_database_records,
+            get_calendar_entries,
+            reschedule_note_date,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Nexus Notes");

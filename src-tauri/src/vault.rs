@@ -2,9 +2,9 @@ use crate::db::NexusDb;
 use crate::error::{NexusError, NexusResult};
 use crate::markdown::{parse_markdown, rewrite_links_for_rename, split_frontmatter};
 use crate::models::{
-    BackupNoteEntry, BackupPayload, BookmarkItem, FileEntry, GraphData, IntegrityReport, LinkInfo,
-    NoteDocument, RenameResult, SearchHit, SearchQuery, TagCount, UnlinkedMention, VaultStats,
-    WorkspaceSettings,
+    BackupNoteEntry, BackupPayload, BookmarkItem, CalendarEntry, DatabaseRecord, FileEntry,
+    FolderDatabaseSummary, GraphData, IntegrityReport, LinkInfo, NoteDocument, RenameResult,
+    SearchHit, SearchQuery, TagCount, TaskItem, UnlinkedMention, VaultStats, WorkspaceSettings,
 };
 use crate::search::NexusSearch;
 use crate::security::{atomic_write, normalize_rel_path, resolve_vault_path, to_rel_path};
@@ -1060,6 +1060,244 @@ impl VaultEngine {
         self.full_reindex().await?;
         Ok(imported)
     }
+
+    pub async fn list_database_records(
+        &self,
+        folder_prefix: Option<&str>,
+    ) -> NexusResult<FolderDatabaseSummary> {
+        let notes = self.db.list_all_notes_meta().await?;
+        let clean_folder = folder_prefix
+            .map(|s| s.trim().trim_matches('/').replace('\\', "/"))
+            .unwrap_or_default();
+
+        let mut records = Vec::new();
+        let mut total_budget = 0.0f64;
+        let mut total_amount = 0.0f64;
+        let mut total_income = 0.0f64;
+        let mut total_expense = 0.0f64;
+        let mut total_tasks = 0usize;
+        let mut completed_tasks = 0usize;
+
+        for n in notes {
+            if !clean_folder.is_empty()
+                && !n.folder.eq_ignore_ascii_case(&clean_folder)
+                && !n.path.starts_with(&format!("{clean_folder}/"))
+            {
+                continue;
+            }
+
+            let fm: serde_json::Value =
+                serde_json::from_str(&n.frontmatter_json).unwrap_or_else(|_| serde_json::json!({}));
+            let tags = self.db.get_note_tags(&n.path).await?;
+
+            let mut tasks = Vec::new();
+            let mut excerpt = String::new();
+            if let Ok(abs) = resolve_vault_path(&self.vault_root, &n.path) {
+                if let Ok(raw) = fs::read_to_string(&abs) {
+                    let (_, _, body, body_start) = split_frontmatter(&raw);
+                    let mut in_fence = false;
+                    let mut task_idx = 0usize;
+                    for (idx, line) in body.lines().enumerate() {
+                        let trimmed = line.trim_start();
+                        if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
+                            in_fence = !in_fence;
+                            continue;
+                        }
+                        if in_fence {
+                            continue;
+                        }
+                        if let Some(pos) = find_task_marker(line) {
+                            let checked = line.as_bytes()[pos] != b' ';
+                            let text = line[pos + 2..].trim().to_string();
+                            tasks.push(TaskItem {
+                                line_number: body_start + idx,
+                                text,
+                                checked,
+                                task_index: task_idx,
+                            });
+                            task_idx += 1;
+                        } else if excerpt.is_empty()
+                            && !trimmed.is_empty()
+                            && !trimmed.starts_with('#')
+                            && !trimmed.starts_with('>')
+                        {
+                            excerpt = trimmed.chars().take(160).collect();
+                        }
+                    }
+                }
+            }
+
+            let t_done = tasks.iter().filter(|t| t.checked).count();
+            let t_tot = tasks.len();
+            total_tasks += t_tot;
+            completed_tasks += t_done;
+
+            let budget = json_num(fm.get("budget"));
+            let amount = json_num(fm.get("amount"));
+            let income = json_num(fm.get("income"));
+            let expense = json_num(fm.get("expense"));
+            let cat = fm
+                .get("category")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_ascii_lowercase();
+
+            total_budget += budget;
+            total_amount += amount;
+            if income > 0.0 {
+                total_income += income;
+            } else if cat == "income" {
+                total_income += amount;
+            }
+            if expense > 0.0 {
+                total_expense += expense;
+            } else if cat != "income" && amount > 0.0 {
+                total_expense += amount;
+            }
+
+            records.push(DatabaseRecord {
+                path: n.path,
+                title: n.title,
+                folder: n.folder,
+                frontmatter: fm,
+                tags,
+                tasks,
+                tasks_total: t_tot,
+                tasks_done: t_done,
+                excerpt,
+                word_count: n.word_count as usize,
+                updated_at: n.updated_at,
+            });
+        }
+
+        Ok(FolderDatabaseSummary {
+            records,
+            total_budget,
+            total_amount,
+            total_income,
+            total_expense,
+            net_balance: total_income - total_expense,
+            total_tasks,
+            completed_tasks,
+        })
+    }
+
+    pub async fn get_calendar_entries(&self) -> NexusResult<Vec<CalendarEntry>> {
+        let summary = self.list_database_records(None).await?;
+        let mut entries = Vec::new();
+
+        for rec in summary.records {
+            let fm = &rec.frontmatter;
+            let raw_date = fm
+                .get("date")
+                .or_else(|| fm.get("dueDate"))
+                .and_then(|v| v.as_str())
+                .map(|s| s.trim().to_string())
+                .filter(|s| looks_like_iso_date(s))
+                .or_else(|| extract_date_from_filename(&rec.path));
+
+            let Some(date) = raw_date else {
+                continue;
+            };
+
+            let date_type = fm
+                .get("dateType")
+                .and_then(|v| v.as_str())
+                .map(|s| s.trim().to_ascii_lowercase())
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| {
+                    if rec.path.to_ascii_lowercase().starts_with("daily notes/") {
+                        "daily".to_string()
+                    } else {
+                        "note".to_string()
+                    }
+                });
+
+            let event_time = fm
+                .get("eventTime")
+                .or_else(|| fm.get("time"))
+                .and_then(|v| v.as_str())
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty());
+
+            let amount = fm.get("amount").map(|_| json_num(fm.get("amount"))).filter(|&v| v > 0.0);
+            let status = fm
+                .get("status")
+                .and_then(|v| v.as_str())
+                .map(|s| s.to_string());
+            let paid = fm.get("paid").and_then(|v| v.as_bool());
+            let icon = fm
+                .get("icon")
+                .and_then(|v| v.as_str())
+                .map(|s| s.to_string());
+
+            entries.push(CalendarEntry {
+                path: rec.path,
+                title: rec.title,
+                date,
+                event_time,
+                date_type,
+                amount,
+                status,
+                paid,
+                icon,
+                tasks: rec.tasks,
+            });
+        }
+
+        entries.sort_by(|a, b| a.date.cmp(&b.date).then_with(|| a.title.cmp(&b.title)));
+        Ok(entries)
+    }
+
+    pub async fn reschedule_note_date(
+        &self,
+        rel_path: &str,
+        new_date: &str,
+    ) -> NexusResult<NoteDocument> {
+        if !looks_like_iso_date(new_date.trim()) {
+            return Err(NexusError::InvalidInput(format!(
+                "Expected YYYY-MM-DD date, got: {new_date}"
+            )));
+        }
+        let doc = self.read_note(rel_path).await?;
+        let mut fm = doc.frontmatter.clone();
+        if let Some(obj) = fm.as_object_mut() {
+            if obj.contains_key("dueDate") && !obj.contains_key("date") {
+                obj.insert("dueDate".into(), serde_json::json!(new_date.trim()));
+            } else {
+                obj.insert("date".into(), serde_json::json!(new_date.trim()));
+            }
+        } else {
+            fm = serde_json::json!({ "date": new_date.trim() });
+        }
+        self.update_frontmatter(rel_path, fm).await
+    }
+}
+
+fn looks_like_iso_date(s: &str) -> bool {
+    let bytes = s.as_bytes();
+    bytes.len() >= 10
+        && bytes[0..4].iter().all(|b| b.is_ascii_digit())
+        && bytes[4] == b'-'
+        && bytes[5..7].iter().all(|b| b.is_ascii_digit())
+        && bytes[7] == b'-'
+        && bytes[8..10].iter().all(|b| b.is_ascii_digit())
+}
+
+fn extract_date_from_filename(path: &str) -> Option<String> {
+    let stem = Path::new(path).file_stem()?.to_str()?;
+    if stem.len() >= 10 && looks_like_iso_date(&stem[..10]) {
+        return Some(stem[..10].to_string());
+    }
+    None
+}
+
+fn json_num(val: Option<&serde_json::Value>) -> f64 {
+    match val {
+        Some(serde_json::Value::Number(n)) => n.as_f64().unwrap_or(0.0),
+        Some(serde_json::Value::String(s)) => s.trim().trim_start_matches('$').parse::<f64>().unwrap_or(0.0),
+        _ => 0.0,
+    }
 }
 
 fn find_task_marker(line: &str) -> Option<usize> {
@@ -1214,5 +1452,44 @@ mod tests {
         let engine2 = VaultEngine::open_or_init(dir2.path().to_path_buf()).await.unwrap();
         let restored = engine2.import_backup(backup).await.unwrap();
         assert!(restored >= 2);
+    }
+
+    #[tokio::test]
+    async fn database_finance_calculations_and_calendar_reschedule() {
+        let dir = tempdir().unwrap();
+        let engine = VaultEngine::open_or_init(dir.path().to_path_buf()).await.unwrap();
+
+        engine
+            .create_note(
+                "Finance/Internet Bill.md",
+                "---\ndate: \"2026-12-10\"\ndateType: \"payment\"\ncategory: \"Expense\"\nbudget: 100\namount: 65\npaid: false\n---\n\n# Internet\n\n- [ ] Pay bill\n",
+            )
+            .await
+            .unwrap();
+        engine
+            .create_note(
+                "Finance/Salary.md",
+                "---\ndate: \"2026-12-01\"\ndateType: \"note\"\ncategory: \"Income\"\namount: 2000\n---\n\n# Salary\n",
+            )
+            .await
+            .unwrap();
+
+        let db_summary = engine.list_database_records(Some("Finance")).await.unwrap();
+        assert_eq!(db_summary.records.len(), 2);
+        assert_eq!(db_summary.total_budget, 100.0);
+        assert_eq!(db_summary.total_expense, 65.0);
+        assert_eq!(db_summary.total_income, 2000.0);
+        assert_eq!(db_summary.net_balance, 1935.0);
+        assert_eq!(db_summary.total_tasks, 1);
+
+        let cal = engine.get_calendar_entries().await.unwrap();
+        assert_eq!(cal.len(), 2);
+        assert_eq!(cal[1].date_type, "payment");
+
+        let moved = engine
+            .reschedule_note_date("Finance/Internet Bill.md", "2026-12-15")
+            .await
+            .unwrap();
+        assert_eq!(moved.frontmatter.get("date").and_then(|v| v.as_str()), Some("2026-12-15"));
     }
 }

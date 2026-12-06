@@ -182,7 +182,7 @@ export const SearchPanel: React.FC<SearchPanelProps> = ({ compact = false }) => 
           >
             <div className="flex items-center justify-between gap-2">
               <span className="flex items-center gap-1.5 text-xs font-semibold text-[var(--text-primary)]">
-                <FileText className="h-3.5 w-3.5 text-indigo-400" />
+                <FileText className="h-3.5 w-3.5 text-[var(--accent)]" />
                 {hit.title}
               </span>
               <span className="text-[10px] text-[var(--text-muted)]">

@@ -1,18 +1,24 @@
 import React from "react";
 import {
-  CalendarDays,
-  FilePlus,
+  Calendar,
   FileText,
   GitFork,
+  HelpCircle,
+  Home,
   LayoutDashboard,
   Search,
   Settings,
+  Table2,
   X,
 } from "lucide-react";
 import { useNexusStore, type PaneId } from "../store/useNexusStore";
 import type { WorkspaceTab } from "../types/nexus";
+import { CalendarView } from "./CalendarView";
 import { CanvasWorkspace } from "./CanvasWorkspace";
+import { DatabaseView } from "./DatabaseView";
 import { GraphView } from "./GraphView";
+import { HelpCenter } from "./HelpCenter";
+import { HomeHub } from "./HomeHub";
 import { MarkdownEditor } from "./MarkdownEditor";
 import { SearchPanel } from "./SearchPanel";
 import { SettingsView } from "./SettingsView";
@@ -28,9 +34,6 @@ export const WorkspacePane: React.FC<WorkspacePaneProps> = ({ pane }) => {
     setActivePane,
     setActiveTab,
     closeTab,
-    createNote,
-    openDailyNote,
-    openSpecialTab,
   } = useNexusStore();
 
   const tabs: WorkspaceTab[] =
@@ -44,16 +47,24 @@ export const WorkspacePane: React.FC<WorkspacePaneProps> = ({ pane }) => {
 
   const renderTabIcon = (kind: WorkspaceTab["kind"]) => {
     switch (kind) {
+      case "home":
+        return <Home className="h-3 w-3 text-[var(--accent)]" />;
+      case "help":
+        return <HelpCircle className="h-3 w-3 text-[var(--accent)]" />;
+      case "calendar":
+        return <Calendar className="h-3 w-3 text-[#C93B4B]" />;
+      case "database":
+        return <Table2 className="h-3 w-3 text-[#3B9B72]" />;
       case "graph":
-        return <GitFork className="h-3 w-3 text-indigo-400" />;
+        return <GitFork className="h-3 w-3 text-[var(--accent)]" />;
       case "canvas":
-        return <LayoutDashboard className="h-3 w-3 text-emerald-400" />;
+        return <LayoutDashboard className="h-3 w-3 text-[#3B9B72]" />;
       case "search":
-        return <Search className="h-3 w-3 text-sky-400" />;
+        return <Search className="h-3 w-3 text-[#D49A3A]" />;
       case "settings":
-        return <Settings className="h-3 w-3 text-amber-400" />;
+        return <Settings className="h-3 w-3 text-[#D49A3A]" />;
       default:
-        return <FileText className="h-3 w-3 text-indigo-400" />;
+        return <FileText className="h-3 w-3 text-[var(--accent)]" />;
     }
   };
 
@@ -67,7 +78,7 @@ export const WorkspacePane: React.FC<WorkspacePaneProps> = ({ pane }) => {
       }`}
     >
       {/* Tab Bar */}
-      <div className="flex h-9 shrink-0 items-center overflow-x-auto border-b border-[var(--border-color)] bg-[var(--bg-secondary)] px-1.5 gap-1">
+      <div className="flex h-9 shrink-0 items-center gap-1 overflow-x-auto border-b border-[var(--border-color)] bg-[var(--bg-secondary)] px-1.5">
         {tabs.map((tab) => {
           const active = activeTab?.id === tab.id;
           return (
@@ -77,12 +88,15 @@ export const WorkspacePane: React.FC<WorkspacePaneProps> = ({ pane }) => {
                 e.stopPropagation();
                 setActiveTab(pane, tab.id);
               }}
-              className={`group flex max-w-48 shrink-0 cursor-pointer items-center gap-1.5 rounded-t-md border-x border-t px-2.5 py-1 text-xs transition ${
+              className={`group relative flex max-w-48 shrink-0 cursor-pointer items-center gap-1.5 rounded-t-md border-x border-t px-2.5 py-1 text-xs transition ${
                 active
                   ? "border-[var(--border-color)] bg-[var(--bg-primary)] text-[var(--text-primary)] font-medium"
                   : "border-transparent text-[var(--text-muted)] hover:bg-[var(--bg-tertiary)] hover:text-[var(--text-secondary)]"
               }`}
             >
+              {active && (
+                <span className="absolute inset-x-0 top-0 h-0.5 rounded-t bg-[var(--accent)]" />
+              )}
               {renderTabIcon(tab.kind)}
               <span className="truncate">{tab.title}</span>
               <button
@@ -103,49 +117,14 @@ export const WorkspacePane: React.FC<WorkspacePaneProps> = ({ pane }) => {
 
       {/* Active Tab Content */}
       <div className="flex-1 overflow-hidden bg-[var(--bg-primary)]">
-        {!activeTab ? (
-          <div className="flex h-full flex-col items-center justify-center gap-4 px-6 text-center">
-            <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-[var(--accent)]/15 text-[var(--accent)]">
-              <FileText className="h-6 w-6" />
-            </div>
-            <div>
-              <h2 className="text-base font-semibold text-[var(--text-primary)]">
-                No tab is open
-              </h2>
-              <p className="mt-1 text-xs text-[var(--text-muted)]">
-                Create a new note, open today&apos;s daily note, or explore the knowledge graph.
-              </p>
-            </div>
-            <div className="flex flex-wrap items-center justify-center gap-2">
-              <button
-                type="button"
-                onClick={() => {
-                  const stamp = new Date()
-                    .toISOString()
-                    .replace(/[:.]/g, "-")
-                    .slice(0, 19);
-                  createNote(`Note-${stamp}.md`);
-                }}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--accent)] px-3.5 py-2 text-xs font-medium text-white hover:opacity-90"
-              >
-                <FilePlus className="h-3.5 w-3.5" /> Create New Note
-              </button>
-              <button
-                type="button"
-                onClick={() => openDailyNote()}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-color)] bg-[var(--bg-secondary)] px-3.5 py-2 text-xs hover:border-[var(--accent)]"
-              >
-                <CalendarDays className="h-3.5 w-3.5" /> Today&apos;s Daily Note
-              </button>
-              <button
-                type="button"
-                onClick={() => openSpecialTab("graph", "Knowledge Graph")}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-color)] bg-[var(--bg-secondary)] px-3.5 py-2 text-xs hover:border-[var(--accent)]"
-              >
-                <GitFork className="h-3.5 w-3.5" /> Open Graph
-              </button>
-            </div>
-          </div>
+        {!activeTab || activeTab.kind === "home" ? (
+          <HomeHub />
+        ) : activeTab.kind === "help" ? (
+          <HelpCenter />
+        ) : activeTab.kind === "calendar" ? (
+          <CalendarView />
+        ) : activeTab.kind === "database" ? (
+          <DatabaseView initialFolder={activeTab.path ?? ""} />
         ) : activeTab.kind === "note" && activeTab.path ? (
           <MarkdownEditor path={activeTab.path} />
         ) : activeTab.kind === "canvas" && activeTab.path ? (

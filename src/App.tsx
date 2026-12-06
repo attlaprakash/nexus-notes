@@ -58,13 +58,17 @@ export default function App() {
     };
   }, [refreshVault]);
 
-  // Apply theme & accent color & plugin/custom CSS
+  // Apply theme, theme preset & accent colors
   useEffect(() => {
     const root = document.documentElement;
-    root.classList.toggle("light", settings.theme === "light");
-    root.classList.toggle("dark", settings.theme === "dark");
-    root.style.setProperty("--accent", settings.accentColor || "#6366f1");
-  }, [settings.theme, settings.accentColor]);
+    const isLight = settings.theme === "light" || settings.themePreset === "warm-paper";
+    root.classList.toggle("light", isLight);
+    root.classList.toggle("dark", !isLight);
+    root.classList.toggle("theme-deep-moss", settings.themePreset === "deep-moss");
+    root.classList.toggle("theme-crimson-noir", settings.themePreset === "crimson-noir");
+    root.style.setProperty("--accent", settings.accentColor || "#2E7D5B");
+    root.style.setProperty("--crimson", settings.secondaryAccentColor || "#C93B4B");
+  }, [settings.theme, settings.themePreset, settings.accentColor, settings.secondaryAccentColor]);
 
   // Pomodoro tick
   useEffect(() => {
@@ -104,6 +108,9 @@ export default function App() {
       } else if (matchesShortcut(e, kb.toggleGraph)) {
         e.preventDefault();
         openSpecialTab("graph", "Knowledge Graph");
+      } else if (matchesShortcut(e, kb.toggleCalendar)) {
+        e.preventDefault();
+        openSpecialTab("calendar", "Calendar");
       } else if (matchesShortcut(e, kb.toggleMode)) {
         e.preventDefault();
         cycleEditorMode();

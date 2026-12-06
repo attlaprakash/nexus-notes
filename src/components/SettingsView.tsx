@@ -19,12 +19,51 @@ import { useNexusStore } from "../store/useNexusStore";
 import type { BackupPayload, IntegrityReport } from "../types/nexus";
 
 const ACCENT_PRESETS = [
-  "#6366f1",
-  "#8b5cf6",
-  "#0ea5e9",
-  "#10b981",
-  "#f59e0b",
-  "#ec4899",
+  "#2E7D5B",
+  "#3B9B72",
+  "#C93B4B",
+  "#D49A3A",
+  "#4E7A66",
+  "#8C3B4A",
+];
+
+const THEME_PRESETS = [
+  {
+    id: "charcoal-forest" as const,
+    name: "Charcoal Forest",
+    desc: "Charcoal black + Forest Green + Crimson highlights",
+    theme: "dark" as const,
+    accent: "#2E7D5B",
+    secondary: "#C93B4B",
+    swatches: ["#121414", "#2E7D5B", "#C93B4B"],
+  },
+  {
+    id: "deep-moss" as const,
+    name: "Deep Moss",
+    desc: "Deep pine-charcoal dark surfaces with bright emerald",
+    theme: "dark" as const,
+    accent: "#348F67",
+    secondary: "#C93B4B",
+    swatches: ["#0E1411", "#348F67", "#D49A3A"],
+  },
+  {
+    id: "crimson-noir" as const,
+    name: "Crimson Noir",
+    desc: "Warm obsidian charcoal with bold Crimson primary",
+    theme: "dark" as const,
+    accent: "#C93B4B",
+    secondary: "#2E7D5B",
+    swatches: ["#131112", "#C93B4B", "#2E7D5B"],
+  },
+  {
+    id: "warm-paper" as const,
+    name: "Warm Paper",
+    desc: "High-contrast daylight paper with Forest & Crimson",
+    theme: "light" as const,
+    accent: "#236B4B",
+    secondary: "#B82D3D",
+    swatches: ["#FAFBF9", "#236B4B", "#B82D3D"],
+  },
 ];
 
 export const SettingsView: React.FC = () => {
@@ -173,17 +212,71 @@ export const SettingsView: React.FC = () => {
               <h2 className="text-base font-semibold">Appearance & Theme</h2>
 
               <div className="space-y-4 rounded-xl border border-[var(--border-color)] bg-[var(--bg-secondary)] p-4">
-                <div className="flex items-center justify-between">
+                <div>
+                  <div className="mb-2 text-sm font-medium">Theme Presets</div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    {THEME_PRESETS.map((preset) => {
+                      const active = settings.themePreset === preset.id;
+                      return (
+                        <button
+                          key={preset.id}
+                          type="button"
+                          onClick={() =>
+                            updateSettings({
+                              theme: preset.theme,
+                              themePreset: preset.id,
+                              accentColor: preset.accent,
+                              secondaryAccentColor: preset.secondary,
+                            })
+                          }
+                          className={`flex items-center justify-between rounded-lg border p-2.5 text-left transition ${
+                            active
+                              ? "border-[var(--accent)] bg-[var(--accent-soft)]"
+                              : "border-[var(--border-color)] bg-[var(--bg-primary)] hover:border-[var(--text-muted)]"
+                          }`}
+                        >
+                          <div>
+                            <div className="text-xs font-semibold text-[var(--text-primary)]">
+                              {preset.name}
+                            </div>
+                            <div className="mt-0.5 text-[11px] text-[var(--text-muted)]">
+                              {preset.desc}
+                            </div>
+                          </div>
+                          <div className="flex items-center gap-1 shrink-0 ml-2">
+                            {preset.swatches.map((sw, i) => (
+                              <span
+                                key={i}
+                                style={{ backgroundColor: sw }}
+                                className="h-3.5 w-3.5 rounded-full ring-1 ring-white/20"
+                              />
+                            ))}
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <div className="flex items-center justify-between border-t border-[var(--border-color)] pt-4">
                   <div>
-                    <div className="text-sm font-medium">Color Theme</div>
+                    <div className="text-sm font-medium">Color Mode</div>
                     <div className="text-xs text-[var(--text-muted)]">
-                      Switch between dark obsidian and light paper mode
+                      Switch between dark charcoal and light paper mode
                     </div>
                   </div>
                   <div className="flex rounded-lg border border-[var(--border-color)] bg-[var(--bg-primary)] p-0.5 text-xs">
                     <button
                       type="button"
-                      onClick={() => updateSettings({ theme: "dark" })}
+                      onClick={() =>
+                        updateSettings({
+                          theme: "dark",
+                          themePreset:
+                            settings.themePreset === "warm-paper"
+                              ? "charcoal-forest"
+                              : settings.themePreset,
+                        })
+                      }
                       className={`rounded-md px-3 py-1 ${
                         settings.theme === "dark"
                           ? "bg-[var(--accent)] text-white"
@@ -194,7 +287,12 @@ export const SettingsView: React.FC = () => {
                     </button>
                     <button
                       type="button"
-                      onClick={() => updateSettings({ theme: "light" })}
+                      onClick={() =>
+                        updateSettings({
+                          theme: "light",
+                          themePreset: "warm-paper",
+                        })
+                      }
                       className={`rounded-md px-3 py-1 ${
                         settings.theme === "light"
                           ? "bg-[var(--accent)] text-white"

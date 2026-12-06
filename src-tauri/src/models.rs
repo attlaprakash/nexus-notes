@@ -186,16 +186,28 @@ pub struct VaultStats {
 #[serde(rename_all = "camelCase")]
 pub struct WorkspaceTab {
     pub id: String,
-    pub kind: String, // "note" | "graph" | "canvas" | "search" | "settings"
+    pub kind: String, // "note" | "graph" | "canvas" | "search" | "settings" | "home" | "help" | "calendar" | "database"
     pub path: Option<String>,
     pub title: String,
+}
+
+fn default_theme_preset() -> String {
+    "charcoal-forest".into()
+}
+
+fn default_secondary_accent() -> String {
+    "#C93B4B".into()
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WorkspaceSettings {
     pub theme: String,
+    #[serde(default = "default_theme_preset")]
+    pub theme_preset: String,
     pub accent_color: String,
+    #[serde(default = "default_secondary_accent")]
+    pub secondary_accent_color: String,
     pub font_size: u16,
     pub font_family: String,
     pub mono_font_family: String,
@@ -223,6 +235,10 @@ pub struct WorkspaceSettings {
     pub enabled_plugins: Vec<String>,
     pub plugin_configs: serde_json::Value,
     pub custom_css: String,
+    #[serde(default)]
+    pub onboarding_completed_steps: Vec<String>,
+    #[serde(default)]
+    pub onboarding_dismissed: bool,
 }
 
 impl Default for WorkspaceSettings {
@@ -234,6 +250,7 @@ impl Default for WorkspaceSettings {
         keybindings.insert("dailyNote".into(), "Ctrl+D".into());
         keybindings.insert("toggleSearch".into(), "Ctrl+Shift+F".into());
         keybindings.insert("toggleGraph".into(), "Ctrl+G".into());
+        keybindings.insert("toggleCalendar".into(), "Ctrl+Shift+C".into());
         keybindings.insert("toggleMode".into(), "Ctrl+E".into());
         keybindings.insert("saveNote".into(), "Ctrl+S".into());
         keybindings.insert("toggleLeftSidebar".into(), "Ctrl+\\".into());
@@ -241,7 +258,9 @@ impl Default for WorkspaceSettings {
 
         Self {
             theme: "dark".into(),
-            accent_color: "#6366f1".into(),
+            theme_preset: "charcoal-forest".into(),
+            accent_color: "#2E7D5B".into(),
+            secondary_accent_color: "#C93B4B".into(),
             font_size: 15,
             font_family: "Inter, -apple-system, BlinkMacSystemFont, sans-serif".into(),
             mono_font_family: "'JetBrains Mono', 'Cascadia Code', Consolas, monospace".into(),
@@ -273,6 +292,8 @@ impl Default for WorkspaceSettings {
             ],
             plugin_configs: serde_json::json!({}),
             custom_css: String::new(),
+            onboarding_completed_steps: Vec::new(),
+            onboarding_dismissed: false,
         }
     }
 }
@@ -312,4 +333,57 @@ pub struct RenameResult {
     pub old_path: String,
     pub new_path: String,
     pub updated_notes: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TaskItem {
+    pub line_number: usize,
+    pub text: String,
+    pub checked: bool,
+    pub task_index: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DatabaseRecord {
+    pub path: String,
+    pub title: String,
+    pub folder: String,
+    pub frontmatter: serde_json::Value,
+    pub tags: Vec<String>,
+    pub tasks: Vec<TaskItem>,
+    pub tasks_total: usize,
+    pub tasks_done: usize,
+    pub excerpt: String,
+    pub word_count: usize,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FolderDatabaseSummary {
+    pub records: Vec<DatabaseRecord>,
+    pub total_budget: f64,
+    pub total_amount: f64,
+    pub total_income: f64,
+    pub total_expense: f64,
+    pub net_balance: f64,
+    pub total_tasks: usize,
+    pub completed_tasks: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CalendarEntry {
+    pub path: String,
+    pub title: String,
+    pub date: String,
+    pub event_time: Option<String>,
+    pub date_type: String,
+    pub amount: Option<f64>,
+    pub status: Option<String>,
+    pub paid: Option<bool>,
+    pub icon: Option<String>,
+    pub tasks: Vec<TaskItem>,
 }
