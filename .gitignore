@@ -1,0 +1,21 @@
+# Dependencies & Build Outputs
+node_modules/
+dist/
+dist-portable/
+*.zip
+*.exe
+*.msi
+
+# Rust / Tauri
+src-tauri/target/
+src-tauri/gen/schemas/
+src-tauri/.cargo/config.toml
+**/*.rs.bk
+
+# Logs & OS
+*.log
+.DS_Store
+Thumbs.db
+
+# Local Vault Data (never commit personal vaults)
+.nexus/

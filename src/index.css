@@ -1,0 +1,150 @@
+@import "tailwindcss";
+
+:root {
+  --accent: #6366f1;
+  --accent-hover: #818cf8;
+  --nexus-mono: "JetBrains Mono", "Cascadia Code", Consolas, monospace;
+  --bg-primary: #0f1117;
+  --bg-secondary: #151822;
+  --bg-tertiary: #1e2230;
+  --border-color: #272b3b;
+  --text-primary: #e2e8f0;
+  --text-secondary: #94a3b8;
+  --text-muted: #64748b;
+}
+
+.light {
+  --bg-primary: #ffffff;
+  --bg-secondary: #f8fafc;
+  --bg-tertiary: #f1f5f9;
+  --border-color: #e2e8f0;
+  --text-primary: #0f172a;
+  --text-secondary: #475569;
+  --text-muted: #94a3b8;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  background-color: var(--bg-primary);
+  color: var(--text-primary);
+}
+
+/* Reading Mode Typography */
+.nexus-reading {
+  line-height: 1.75;
+  color: var(--text-primary);
+}
+.nexus-reading h1 {
+  font-size: 1.85em;
+  font-weight: 700;
+  margin: 0.75em 0 0.45em;
+  letter-spacing: -0.02em;
+}
+.nexus-reading h2 {
+  font-size: 1.45em;
+  font-weight: 700;
+  margin: 1.1em 0 0.4em;
+  border-bottom: 1px solid var(--border-color);
+  padding-bottom: 0.2em;
+}
+.nexus-reading h3 {
+  font-size: 1.2em;
+  font-weight: 600;
+  margin: 0.9em 0 0.35em;
+}
+.nexus-reading p {
+  margin: 0.65em 0;
+}
+.nexus-reading ul,
+.nexus-reading ol {
+  margin: 0.6em 0;
+  padding-left: 1.5em;
+}
+.nexus-reading ul {
+  list-style-type: disc;
+}
+.nexus-reading ol {
+  list-style-type: decimal;
+}
+.nexus-reading li {
+  margin: 0.25em 0;
+}
+.nexus-reading input[type="checkbox"] {
+  margin-right: 0.5em;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+.nexus-reading blockquote {
+  margin: 0.9em 0;
+  border-left: 3px solid var(--accent);
+  padding-left: 1rem;
+  color: var(--text-secondary);
+  font-style: italic;
+}
+.nexus-reading code {
+  font-family: var(--nexus-mono);
+  font-size: 0.88em;
+  background: var(--bg-tertiary);
+  padding: 0.12em 0.38em;
+  border-radius: 4px;
+}
+.nexus-reading pre {
+  margin: 0.9em 0;
+  background: var(--bg-secondary);
+  border: 1px solid var(--border-color);
+  border-radius: 8px;
+  padding: 0.9rem 1rem;
+  overflow-x: auto;
+}
+.nexus-reading pre code {
+  background: transparent;
+  padding: 0;
+}
+.nexus-reading table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 1em 0;
+  font-size: 0.92em;
+}
+.nexus-reading th,
+.nexus-reading td {
+  border: 1px solid var(--border-color);
+  padding: 0.45rem 0.7rem;
+  text-align: left;
+}
+.nexus-reading th {
+  background: var(--bg-secondary);
+  font-weight: 600;
+}
+.nexus-reading a {
+  color: var(--accent);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.nexus-reading .nexus-wikilink {
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+  padding: 0.08em 0.35em;
+  border-radius: 4px;
+  text-decoration: none;
+  font-weight: 500;
+}
+.nexus-reading .nexus-wikilink:hover {
+  background: color-mix(in srgb, var(--accent) 24%, transparent);
+}
+.nexus-reading .nexus-highlight {
+  background: rgba(250, 204, 21, 0.28);
+  color: inherit;
+  padding: 0.05em 0.25em;
+  border-radius: 3px;
+}
+.nexus-reading .nexus-block-id {
+  font-size: 0.75em;
+  color: var(--text-muted);
+  font-family: var(--nexus-mono);
+}

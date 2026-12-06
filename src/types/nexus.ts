@@ -1,0 +1,203 @@
+export interface FileEntry {
+  id: string;
+  name: string;
+  path: string;
+  isDir: boolean;
+  extension: string | null;
+  size: number;
+  createdAt: string;
+  updatedAt: string;
+  children: FileEntry[];
+}
+
+export interface HeadingInfo {
+  level: number;
+  text: string;
+  slug: string;
+  line: number;
+}
+
+export interface LinkInfo {
+  sourcePath: string;
+  targetRaw: string;
+  targetNote: string;
+  resolvedPath: string | null;
+  alias: string | null;
+  heading: string | null;
+  blockRef: string | null;
+  isEmbed: boolean;
+  lineNumber: number;
+  contextSnippet: string;
+}
+
+export interface UnlinkedMention {
+  sourcePath: string;
+  sourceTitle: string;
+  lineNumber: number;
+  contextSnippet: string;
+}
+
+export interface NoteDocument {
+  id: string;
+  path: string;
+  title: string;
+  folder: string;
+  content: string;
+  htmlPreview: string;
+  frontmatter: Record<string, unknown>;
+  headings: HeadingInfo[];
+  outgoingLinks: LinkInfo[];
+  backlinks: LinkInfo[];
+  unlinkedMentions: UnlinkedMention[];
+  tags: string[];
+  blockIds: string[];
+  wordCount: number;
+  charCount: number;
+  readingTimeMinutes: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface SearchQuery {
+  query: string;
+  fuzzy: boolean;
+  exactPhrase: boolean;
+  tagFilter?: string | null;
+  folderFilter?: string | null;
+  limit?: number;
+}
+
+export interface SearchHit {
+  path: string;
+  title: string;
+  folder: string;
+  snippet: string;
+  score: number;
+  tags: string[];
+}
+
+export interface GraphNode {
+  id: string;
+  path: string;
+  title: string;
+  folder: string;
+  tags: string[];
+  linkCount: number;
+  isOrphan: boolean;
+  isUnresolved: boolean;
+}
+
+export interface GraphEdge {
+  source: string;
+  target: string;
+  isEmbed: boolean;
+}
+
+export interface GraphData {
+  nodes: GraphNode[];
+  edges: GraphEdge[];
+}
+
+export interface BookmarkItem {
+  id: string;
+  itemType: string;
+  target: string;
+  title: string;
+  sortOrder: number;
+  createdAt: string;
+}
+
+export interface TagCount {
+  tag: string;
+  count: number;
+}
+
+export interface VaultStats {
+  vaultPath: string;
+  vaultName: string;
+  noteCount: number;
+  folderCount: number;
+  tagCount: number;
+  linkCount: number;
+  unresolvedLinkCount: number;
+  attachmentCount: number;
+}
+
+export type TabKind = "note" | "graph" | "canvas" | "search" | "settings";
+
+export interface WorkspaceTab {
+  id: string;
+  kind: TabKind;
+  path?: string | null;
+  title: string;
+}
+
+export type EditorMode = "source" | "live" | "reading";
+
+export interface WorkspaceSettings {
+  theme: "dark" | "light";
+  accentColor: string;
+  fontSize: number;
+  fontFamily: string;
+  monoFontFamily: string;
+  editorMode: EditorMode;
+  lineNumbers: boolean;
+  lineWidth: number;
+  tabSize: number;
+  spellcheck: boolean;
+  dailyNotesFolder: string;
+  dailyNotesFormat: string;
+  dailyNotesTemplate: string;
+  templatesFolder: string;
+  attachmentsFolder: string;
+  sortOrder: string;
+  leftSidebarOpen: boolean;
+  rightSidebarOpen: boolean;
+  leftSidebarWidth: number;
+  rightSidebarWidth: number;
+  openTabs: WorkspaceTab[];
+  activeTabId: string | null;
+  splitPaneEnabled: boolean;
+  secondaryTabs: WorkspaceTab[];
+  secondaryActiveTabId: string | null;
+  keybindings: Record<string, string>;
+  enabledPlugins: string[];
+  pluginConfigs: Record<string, unknown>;
+  customCss: string;
+}
+
+export interface IntegrityReport {
+  totalNotes: number;
+  brokenLinks: LinkInfo[];
+  orphanNotes: string[];
+  duplicateTitles: string[];
+  invalidFrontmatter: string[];
+}
+
+export interface BackupNoteEntry {
+  path: string;
+  content: string;
+}
+
+export interface BackupPayload {
+  version: string;
+  exportedAt: string;
+  vaultName: string;
+  notes: BackupNoteEntry[];
+  canvases: BackupNoteEntry[];
+  bookmarks: BookmarkItem[];
+  settings: WorkspaceSettings;
+}
+
+export interface RenameResult {
+  oldPath: string;
+  newPath: string;
+  updatedNotes: string[];
+}
+
+export interface VaultInitResult {
+  vaultPath: string;
+  stats: VaultStats;
+  settings: WorkspaceSettings;
+  tree: FileEntry[];
+}

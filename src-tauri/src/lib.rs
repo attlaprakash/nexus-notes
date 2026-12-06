@@ -1,0 +1,443 @@
+pub mod db;
+pub mod error;
+pub mod markdown;
+pub mod models;
+pub mod search;
+pub mod security;
+pub mod vault;
+
+use crate::error::{NexusError, NexusResult};
+use crate::models::{
+    BackupPayload, BookmarkItem, FileEntry, GraphData, IntegrityReport, NoteDocument, RenameResult,
+    SearchHit, SearchQuery, TagCount, VaultStats, WorkspaceSettings,
+};
+use crate::vault::VaultEngine;
+use notify::RecommendedWatcher;
+use serde::Serialize;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use tauri::{AppHandle, State};
+use tokio::sync::RwLock;
+use tracing_subscriber::EnvFilter;
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VaultInitResult {
+    pub vault_path: String,
+    pub stats: VaultStats,
+    pub settings: WorkspaceSettings,
+    pub tree: Vec<FileEntry>,
+}
+
+pub struct AppState {
+    engine: RwLock<Option<Arc<VaultEngine>>>,
+    watcher: Mutex<Option<RecommendedWatcher>>,
+}
+
+impl AppState {
+    pub fn new() -> Self {
+        Self {
+            engine: RwLock::new(None),
+            watcher: Mutex::new(None),
+        }
+    }
+
+    async fn get_engine(&self) -> NexusResult<Arc<VaultEngine>> {
+        let guard = self.engine.read().await;
+        guard
+            .as_ref()
+            .cloned()
+            .ok_or_else(|| NexusError::InvalidInput("No vault is currently open".into()))
+    }
+}
+
+fn default_vault_dir() -> PathBuf {
+    let base = dirs::document_dir()
+        .or_else(dirs::home_dir)
+        .unwrap_or_else(|| PathBuf::from("."));
+    base.join("NexusNotesVault")
+}
+
+#[tauri::command]
+fn get_default_vault_path() -> NexusResult<String> {
+    Ok(default_vault_dir().to_string_lossy().to_string())
+}
+
+#[tauri::command]
+async fn open_vault(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    vault_path: Option<String>,
+) -> NexusResult<VaultInitResult> {
+    let root = vault_path
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(default_vault_dir);
+
+    let engine = Arc::new(VaultEngine::open_or_init(root.clone()).await?);
+    let watcher = engine.spawn_watcher(app)?;
+
+    {
+        let mut eng_guard = state.engine.write().await;
+        *eng_guard = Some(Arc::clone(&engine));
+    }
+    if let Ok(mut w_guard) = state.watcher.lock() {
+        *w_guard = Some(watcher);
+    }
+
+    let settings = engine.get_settings().await?;
+    let tree = engine.list_file_tree(&settings.sort_order_or_default())?;
+    let stats = engine.get_vault_stats().await?;
+
+    Ok(VaultInitResult {
+        vault_path: root.to_string_lossy().to_string(),
+        stats,
+        settings,
+        tree,
+    })
+}
+
+trait SortOrderExt {
+    fn sort_order_or_default(&self) -> String;
+}
+
+impl SortOrderExt for WorkspaceSettings {
+    fn sort_order_or_default(&self) -> String {
+        if self.sort_order.is_empty() {
+            "name-asc".to_string()
+        } else {
+            self.sort_order.clone()
+        }
+    }
+}
+
+#[tauri::command]
+async fn get_vault_stats(state: State<'_, AppState>) -> NexusResult<VaultStats> {
+    let eng = state.get_engine().await?;
+    eng.get_vault_stats().await
+}
+
+#[tauri::command]
+async fn reindex_vault(state: State<'_, AppState>) -> NexusResult<VaultStats> {
+    let eng = state.get_engine().await?;
+    eng.full_reindex().await?;
+    eng.get_vault_stats().await
+}
+
+#[tauri::command]
+async fn list_file_tree(
+    state: State<'_, AppState>,
+    sort_order: String,
+) -> NexusResult<Vec<FileEntry>> {
+    let eng = state.get_engine().await?;
+    eng.list_file_tree(&sort_order)
+}
+
+#[tauri::command]
+async fn read_note(state: State<'_, AppState>, path: String) -> NexusResult<NoteDocument> {
+    let eng = state.get_engine().await?;
+    eng.read_note(&path).await
+}
+
+#[tauri::command]
+async fn create_note(
+    state: State<'_, AppState>,
+    path: String,
+    content: String,
+) -> NexusResult<NoteDocument> {
+    let eng = state.get_engine().await?;
+    eng.create_note(&path, &content).await
+}
+
+#[tauri::command]
+async fn save_note(
+    state: State<'_, AppState>,
+    path: String,
+    content: String,
+) -> NexusResult<NoteDocument> {
+    let eng = state.get_engine().await?;
+    eng.save_note(&path, &content).await
+}
+
+#[tauri::command]
+async fn create_folder(state: State<'_, AppState>, path: String) -> NexusResult<()> {
+    let eng = state.get_engine().await?;
+    eng.create_folder(&path).await
+}
+
+#[tauri::command]
+async fn rename_or_move(
+    state: State<'_, AppState>,
+    old_path: String,
+    new_path: String,
+) -> NexusResult<RenameResult> {
+    let eng = state.get_engine().await?;
+    eng.rename_or_move(&old_path, &new_path).await
+}
+
+#[tauri::command]
+async fn delete_item(state: State<'_, AppState>, path: String) -> NexusResult<()> {
+    let eng = state.get_engine().await?;
+    eng.delete_item(&path).await
+}
+
+#[tauri::command]
+async fn duplicate_note(state: State<'_, AppState>, path: String) -> NexusResult<NoteDocument> {
+    let eng = state.get_engine().await?;
+    eng.duplicate_note(&path).await
+}
+
+#[tauri::command]
+async fn toggle_task_checkbox(
+    state: State<'_, AppState>,
+    path: String,
+    task_index: usize,
+) -> NexusResult<NoteDocument> {
+    let eng = state.get_engine().await?;
+    eng.toggle_task_checkbox(&path, task_index).await
+}
+
+#[tauri::command]
+async fn update_frontmatter(
+    state: State<'_, AppState>,
+    path: String,
+    frontmatter: serde_json::Value,
+) -> NexusResult<NoteDocument> {
+    let eng = state.get_engine().await?;
+    eng.update_frontmatter(&path, frontmatter).await
+}
+
+#[tauri::command]
+async fn open_daily_note(
+    state: State<'_, AppState>,
+    folder: String,
+    date_format: String,
+    template_path: Option<String>,
+) -> NexusResult<NoteDocument> {
+    let eng = state.get_engine().await?;
+    eng.open_or_create_daily_note(&folder, &date_format, template_path.as_deref())
+        .await
+}
+
+#[tauri::command]
+async fn list_templates(
+    state: State<'_, AppState>,
+    templates_folder: String,
+) -> NexusResult<Vec<String>> {
+    let eng = state.get_engine().await?;
+    eng.list_templates(&templates_folder)
+}
+
+#[tauri::command]
+async fn render_template(
+    state: State<'_, AppState>,
+    template_path: String,
+    title: String,
+) -> NexusResult<String> {
+    let eng = state.get_engine().await?;
+    eng.render_template(&template_path, &title)
+}
+
+#[tauri::command]
+async fn read_canvas(state: State<'_, AppState>, path: String) -> NexusResult<String> {
+    let eng = state.get_engine().await?;
+    eng.read_canvas(&path)
+}
+
+#[tauri::command]
+async fn save_canvas(
+    state: State<'_, AppState>,
+    path: String,
+    json_content: String,
+) -> NexusResult<()> {
+    let eng = state.get_engine().await?;
+    eng.save_canvas(&path, &json_content)
+}
+
+#[tauri::command]
+async fn save_attachment_base64(
+    state: State<'_, AppState>,
+    attachments_folder: String,
+    filename: String,
+    data_base64: String,
+) -> NexusResult<String> {
+    let eng = state.get_engine().await?;
+    eng.save_attachment_base64(&attachments_folder, &filename, &data_base64)
+}
+
+#[tauri::command]
+async fn read_attachment_data_url(
+    state: State<'_, AppState>,
+    path: String,
+) -> NexusResult<String> {
+    let eng = state.get_engine().await?;
+    eng.read_attachment_data_url(&path)
+}
+
+#[tauri::command]
+async fn search_notes(
+    state: State<'_, AppState>,
+    query: SearchQuery,
+) -> NexusResult<Vec<SearchHit>> {
+    let eng = state.get_engine().await?;
+    eng.search(&query)
+}
+
+#[tauri::command]
+async fn get_graph_data(
+    state: State<'_, AppState>,
+    local_root: Option<String>,
+    depth: usize,
+    hide_orphans: bool,
+    include_unresolved: bool,
+    tag_filter: Option<String>,
+    folder_filter: Option<String>,
+) -> NexusResult<GraphData> {
+    let eng = state.get_engine().await?;
+    eng.get_graph_data(
+        local_root.as_deref(),
+        depth,
+        hide_orphans,
+        include_unresolved,
+        tag_filter.as_deref(),
+        folder_filter.as_deref(),
+    )
+    .await
+}
+
+#[tauri::command]
+async fn get_all_tags(state: State<'_, AppState>) -> NexusResult<Vec<TagCount>> {
+    let eng = state.get_engine().await?;
+    eng.get_all_tags().await
+}
+
+#[tauri::command]
+async fn get_notes_by_tag(
+    state: State<'_, AppState>,
+    tag: String,
+) -> NexusResult<Vec<String>> {
+    let eng = state.get_engine().await?;
+    eng.get_notes_by_tag(&tag).await
+}
+
+#[tauri::command]
+async fn list_bookmarks(state: State<'_, AppState>) -> NexusResult<Vec<BookmarkItem>> {
+    let eng = state.get_engine().await?;
+    eng.list_bookmarks().await
+}
+
+#[tauri::command]
+async fn add_bookmark(
+    state: State<'_, AppState>,
+    item_type: String,
+    target: String,
+    title: String,
+) -> NexusResult<BookmarkItem> {
+    let eng = state.get_engine().await?;
+    eng.add_bookmark(&item_type, &target, &title).await
+}
+
+#[tauri::command]
+async fn remove_bookmark(state: State<'_, AppState>, id: String) -> NexusResult<()> {
+    let eng = state.get_engine().await?;
+    eng.remove_bookmark(&id).await
+}
+
+#[tauri::command]
+async fn get_settings(state: State<'_, AppState>) -> NexusResult<WorkspaceSettings> {
+    let eng = state.get_engine().await?;
+    eng.get_settings().await
+}
+
+#[tauri::command]
+async fn save_settings(
+    state: State<'_, AppState>,
+    settings: WorkspaceSettings,
+) -> NexusResult<()> {
+    let eng = state.get_engine().await?;
+    eng.save_settings(&settings).await
+}
+
+#[tauri::command]
+async fn check_integrity(state: State<'_, AppState>) -> NexusResult<IntegrityReport> {
+    let eng = state.get_engine().await?;
+    eng.check_integrity().await
+}
+
+#[tauri::command]
+async fn export_backup(state: State<'_, AppState>) -> NexusResult<BackupPayload> {
+    let eng = state.get_engine().await?;
+    eng.export_backup().await
+}
+
+#[tauri::command]
+async fn import_backup(
+    state: State<'_, AppState>,
+    payload: BackupPayload,
+) -> NexusResult<usize> {
+    let eng = state.get_engine().await?;
+    eng.import_backup(payload).await
+}
+
+#[tauri::command]
+async fn import_markdown_files(
+    state: State<'_, AppState>,
+    files: Vec<(String, String)>,
+) -> NexusResult<Vec<String>> {
+    let eng = state.get_engine().await?;
+    eng.import_markdown_files(files).await
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            EnvFilter::from_default_env()
+                .add_directive("nexus_notes=info".parse().unwrap()),
+        )
+        .with_target(false)
+        .init();
+
+    tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
+        .manage(AppState::new())
+        .invoke_handler(tauri::generate_handler![
+            get_default_vault_path,
+            open_vault,
+            get_vault_stats,
+            reindex_vault,
+            list_file_tree,
+            read_note,
+            create_note,
+            save_note,
+            create_folder,
+            rename_or_move,
+            delete_item,
+            duplicate_note,
+            toggle_task_checkbox,
+            update_frontmatter,
+            open_daily_note,
+            list_templates,
+            render_template,
+            read_canvas,
+            save_canvas,
+            save_attachment_base64,
+            read_attachment_data_url,
+            search_notes,
+            get_graph_data,
+            get_all_tags,
+            get_notes_by_tag,
+            list_bookmarks,
+            add_bookmark,
+            remove_bookmark,
+            get_settings,
+            save_settings,
+            check_integrity,
+            export_backup,
+            import_backup,
+            import_markdown_files,
+        ])
+        .run(tauri::generate_context!())
+        .expect("error while running Nexus Notes");
+}
