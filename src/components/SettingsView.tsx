@@ -2,9 +2,11 @@ import React, { useState } from "react";
 import {
   AlertTriangle,
   CheckCircle2,
+  Cpu,
   Database,
   Download,
   FolderOpen,
+  HardDrive,
   Keyboard,
   Palette,
   Plug,
@@ -70,6 +72,7 @@ export const SettingsView: React.FC = () => {
   const {
     settings,
     stats,
+    systemProfile,
     updateSettings,
     initVault,
     refreshVault,
@@ -301,6 +304,46 @@ export const SettingsView: React.FC = () => {
                     >
                       Light
                     </button>
+                  </div>
+                </div>
+
+                <div className="flex flex-col gap-2 border-t border-[var(--border-color)] pt-4 sm:flex-row sm:items-center sm:justify-between">
+                  <div>
+                    <div className="flex items-center gap-1.5 text-sm font-medium">
+                      <Cpu className="h-3.5 w-3.5 text-[var(--accent)]" />
+                      <span>Performance Mode</span>
+                    </div>
+                    <div className="text-xs text-[var(--text-muted)]">
+                      Tune cache budget, indexing batch size, and graph canvas rendering
+                      {systemProfile && (
+                        <span>
+                          {" "}
+                          · Detected {systemProfile.cpuCores} CPU threads ({systemProfile.osName})
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                  <div className="flex rounded-lg border border-[var(--border-color)] bg-[var(--bg-primary)] p-0.5 text-xs">
+                    {(
+                      [
+                        { id: "auto", label: "Auto" },
+                        { id: "balanced", label: "Balanced" },
+                        { id: "low-resource", label: "Low-Resource (4GB)" },
+                      ] as const
+                    ).map((mode) => (
+                      <button
+                        key={mode.id}
+                        type="button"
+                        onClick={() => updateSettings({ performanceMode: mode.id })}
+                        className={`rounded-md px-2.5 py-1 ${
+                          settings.performanceMode === mode.id
+                            ? "bg-[var(--accent)] text-white"
+                            : "text-[var(--text-secondary)]"
+                        }`}
+                      >
+                        {mode.label}
+                      </button>
+                    ))}
                   </div>
                 </div>
 
@@ -626,6 +669,39 @@ export const SettingsView: React.FC = () => {
                     {checkingIntegrity
                       ? "Checking..."
                       : "Run Link Integrity Check"}
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      try {
+                        const rel = await nexusApi.writeAutoBackup();
+                        setToast(`Saved automatic vault snapshot to ${rel}`);
+                      } catch (err) {
+                        setToast(`Auto-backup failed: ${String(err)}`);
+                      }
+                    }}
+                    className="inline-flex items-center gap-1.5 rounded-md border border-[var(--border-color)] bg-[var(--bg-primary)] px-3 py-1.5 text-xs hover:border-[var(--accent)]"
+                  >
+                    <HardDrive className="h-3.5 w-3.5" /> Write Auto-Backup
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      try {
+                        const rebuilt = await nexusApi.rebuildDatabase();
+                        await refreshVault();
+                        setToast(
+                          `Rebuilt SQLite & Search index (${rebuilt.noteCount} notes)`
+                        );
+                      } catch (err) {
+                        setToast(`Rebuild failed: ${String(err)}`);
+                      }
+                    }}
+                    className="inline-flex items-center gap-1.5 rounded-md border border-[var(--border-color)] bg-[var(--bg-primary)] px-3 py-1.5 text-xs hover:border-[#C93B4B]"
+                  >
+                    <Database className="h-3.5 w-3.5" /> Rebuild DB from Markdown
                   </button>
                 </div>
 

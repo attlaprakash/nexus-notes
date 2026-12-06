@@ -43,6 +43,7 @@ export interface NoteDocument {
   title: string;
   folder: string;
   content: string;
+  contentHash?: string;
   htmlPreview: string;
   frontmatter: Record<string, unknown>;
   headings: HeadingInfo[];
@@ -183,6 +184,7 @@ export interface WorkspaceSettings {
   customCss: string;
   onboardingCompletedSteps: string[];
   onboardingDismissed: boolean;
+  performanceMode: "auto" | "balanced" | "low-resource";
 }
 
 export interface IntegrityReport {
@@ -257,6 +259,21 @@ export interface CalendarEntry {
   paid: boolean | null;
   icon: string | null;
   tasks: TaskItem[];
+}
+
+export interface NoteVersionInfo {
+  id: string;
+  notePath: string;
+  contentHash: string;
+  reason: string;
+  createdAt: string;
+}
+
+export interface SystemProfile {
+  cpuCores: number;
+  totalRamMb: number;
+  osName: string;
+  recommendedMode: "balanced" | "low-resource" | string;
 }
 
 export interface VaultInitResult {

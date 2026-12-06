@@ -15,6 +15,13 @@ pub enum NexusError {
     #[error("Invalid input: {0}")]
     InvalidInput(String),
 
+    #[error("Conflict detected on {path}: file was modified externally")]
+    Conflict {
+        path: String,
+        disk_hash: String,
+        disk_content: String,
+    },
+
     #[error("I/O error: {0}")]
     Io(#[from] std::io::Error),
 
@@ -38,29 +45,51 @@ pub enum NexusError {
 }
 
 #[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct SerializableError {
     pub code: &'static str,
     pub message: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub disk_hash: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub disk_content: Option<String>,
 }
 
 impl From<&NexusError> for SerializableError {
     fn from(err: &NexusError) -> Self {
-        let code = match err {
-            NexusError::InvalidPath(_) => "INVALID_PATH",
-            NexusError::NotFound(_) => "NOT_FOUND",
-            NexusError::AlreadyExists(_) => "ALREADY_EXISTS",
-            NexusError::InvalidInput(_) => "INVALID_INPUT",
-            NexusError::Io(_) => "IO_ERROR",
-            NexusError::Database(_) => "DATABASE_ERROR",
-            NexusError::Migration(_) => "MIGRATION_ERROR",
-            NexusError::Search(_) => "SEARCH_ERROR",
-            NexusError::Yaml(_) => "YAML_ERROR",
-            NexusError::Json(_) => "JSON_ERROR",
-            NexusError::Watcher(_) => "WATCHER_ERROR",
-        };
-        Self {
-            code,
-            message: err.to_string(),
+        match err {
+            NexusError::Conflict {
+                disk_hash,
+                disk_content,
+                ..
+            } => Self {
+                code: "CONFLICT",
+                message: err.to_string(),
+                disk_hash: Some(disk_hash.clone()),
+                disk_content: Some(disk_content.clone()),
+            },
+            _ => {
+                let code = match err {
+                    NexusError::InvalidPath(_) => "INVALID_PATH",
+                    NexusError::NotFound(_) => "NOT_FOUND",
+                    NexusError::AlreadyExists(_) => "ALREADY_EXISTS",
+                    NexusError::InvalidInput(_) => "INVALID_INPUT",
+                    NexusError::Conflict { .. } => "CONFLICT",
+                    NexusError::Io(_) => "IO_ERROR",
+                    NexusError::Database(_) => "DATABASE_ERROR",
+                    NexusError::Migration(_) => "MIGRATION_ERROR",
+                    NexusError::Search(_) => "SEARCH_ERROR",
+                    NexusError::Yaml(_) => "YAML_ERROR",
+                    NexusError::Json(_) => "JSON_ERROR",
+                    NexusError::Watcher(_) => "WATCHER_ERROR",
+                };
+                Self {
+                    code,
+                    message: err.to_string(),
+                    disk_hash: None,
+                    disk_content: None,
+                }
+            }
         }
     }
 }

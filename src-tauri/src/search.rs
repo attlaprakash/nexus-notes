@@ -19,8 +19,21 @@ pub struct NexusSearch {
     f_folder: Field,
 }
 
+pub struct SearchBatchItem<'a> {
+    pub path: &'a str,
+    pub title: &'a str,
+    pub body: &'a str,
+    pub tags: &'a [String],
+    pub folder: &'a str,
+    pub is_new: bool,
+}
+
 impl NexusSearch {
     pub fn open(index_dir: &Path) -> NexusResult<Self> {
+        Self::open_with_budget(index_dir, 24_000_000)
+    }
+
+    pub fn open_with_budget(index_dir: &Path, writer_heap_bytes: usize) -> NexusResult<Self> {
         std::fs::create_dir_all(index_dir)?;
 
         let mut schema_builder = Schema::builder();
@@ -40,12 +53,13 @@ impl NexusSearch {
 
         let reader = index
             .reader_builder()
-            .reload_policy(ReloadPolicy::OnCommitWithDelay)
+            .reload_policy(ReloadPolicy::Manual)
             .try_into()
             .map_err(|e| NexusError::Search(e.to_string()))?;
 
+        let clamped_heap = writer_heap_bytes.clamp(15_000_000, 50_000_000);
         let writer = index
-            .writer(25_000_000)
+            .writer_with_num_threads(1, clamped_heap)
             .map_err(|e| NexusError::Search(e.to_string()))?;
 
         Ok(Self {
@@ -112,6 +126,69 @@ impl NexusSearch {
                 .map_err(|e| NexusError::Search(e.to_string()))?;
         }
         Ok(())
+    }
+
+    pub fn index_notes_batch(&self, items: &[SearchBatchItem<'_>]) -> NexusResult<()> {
+        if items.is_empty() {
+            return Ok(());
+        }
+        let writer = self
+            .writer
+            .lock()
+            .map_err(|_| NexusError::Search("Search writer mutex poisoned".into()))?;
+        for item in items {
+            if !item.is_new {
+                writer.delete_term(Term::from_field_text(self.f_path, item.path));
+            }
+            let tags_joined = item.tags.join(" ");
+            writer
+                .add_document(doc!(
+                    self.f_path => item.path,
+                    self.f_title => item.title,
+                    self.f_body => item.body,
+                    self.f_tags => tags_joined,
+                    self.f_folder => item.folder,
+                ))
+                .map_err(|e| NexusError::Search(e.to_string()))?;
+        }
+        Ok(())
+    }
+
+    /// Fast candidate path lookup via Tantivy for unlinked mentions (avoids full-vault disk scans).
+    pub fn find_candidate_paths(&self, phrase: &str, limit: usize) -> NexusResult<Vec<String>> {
+        let words: Vec<String> = phrase
+            .split_whitespace()
+            .map(|w| w.trim_matches(|c: char| !c.is_alphanumeric()).to_lowercase())
+            .filter(|w| !w.is_empty())
+            .collect();
+        if words.is_empty() {
+            return Ok(Vec::new());
+        }
+        let searcher = self.reader.searcher();
+        let query: Box<dyn Query> = if words.len() >= 2 {
+            let terms: Vec<Term> = words
+                .iter()
+                .map(|w| Term::from_field_text(self.f_body, w))
+                .collect();
+            Box::new(PhraseQuery::new(terms))
+        } else {
+            Box::new(TermQuery::new(
+                Term::from_field_text(self.f_body, &words[0]),
+                IndexRecordOption::Basic,
+            ))
+        };
+        let top_docs = searcher
+            .search(&query, &TopDocs::with_limit(limit))
+            .map_err(|e| NexusError::Search(e.to_string()))?;
+        let mut paths = Vec::with_capacity(top_docs.len());
+        for (_, addr) in top_docs {
+            if let Ok(doc) = searcher.doc::<tantivy::TantivyDocument>(addr) {
+                if let Some(p) = doc.get_first(self.f_path).and_then(|v| v.as_str()) {
+                    paths.push(p.to_string());
+                }
+            }
+        }
+        Ok(paths)
     }
 
     pub fn clear_and_commit(&self) -> NexusResult<()> {

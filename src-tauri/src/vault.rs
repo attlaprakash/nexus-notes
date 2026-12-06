@@ -1,13 +1,19 @@
-use crate::db::NexusDb;
+use crate::db::{NexusDb, UpsertNoteItem};
 use crate::error::{NexusError, NexusResult};
-use crate::markdown::{parse_markdown, rewrite_links_for_rename, split_frontmatter};
+use crate::markdown::{
+    parse_markdown, parse_markdown_opts, rewrite_links_for_rename, split_frontmatter,
+};
 use crate::models::{
     BackupNoteEntry, BackupPayload, BookmarkItem, CalendarEntry, DatabaseRecord, FileEntry,
-    FolderDatabaseSummary, GraphData, IntegrityReport, LinkInfo, NoteDocument, RenameResult,
-    SearchHit, SearchQuery, TagCount, TaskItem, UnlinkedMention, VaultStats, WorkspaceSettings,
+    FolderDatabaseSummary, GraphData, IntegrityReport, LinkInfo, NoteDocument, NoteVersionInfo,
+    RenameResult, SearchHit, SearchQuery, SystemProfile, TagCount, UnlinkedMention, VaultStats,
+    WorkspaceSettings,
 };
-use crate::search::NexusSearch;
-use crate::security::{atomic_write, normalize_rel_path, resolve_vault_path, to_rel_path};
+use crate::search::{NexusSearch, SearchBatchItem};
+use crate::security::{
+    atomic_write, normalize_rel_path, resolve_normalized_vault_path, resolve_vault_path,
+    to_rel_path, validate_attachment,
+};
 use base64::Engine;
 use chrono::{DateTime, Local, Utc};
 use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher};
@@ -30,6 +36,7 @@ pub struct VaultEngine {
     pub search: Arc<NexusSearch>,
     io_lock: Arc<RwLock<()>>,
     recent_writes: Arc<Mutex<HashMap<String, Instant>>>,
+    low_resource: bool,
 }
 
 impl VaultEngine {
@@ -38,8 +45,22 @@ impl VaultEngine {
         let nexus_dir = vault_root.join(".nexus");
         fs::create_dir_all(&nexus_dir)?;
 
-        let db = NexusDb::connect(&nexus_dir.join("nexus.db")).await?;
-        let search = Arc::new(NexusSearch::open(&nexus_dir.join("tantivy_index"))?);
+        let profile = detect_system_profile();
+        let low_resource = profile.recommended_mode == "low-resource";
+
+        let db_path = nexus_dir.join("nexus.db");
+        let (db, recovered) = NexusDb::connect_with_recovery(&db_path, low_resource).await?;
+        let settings = db.get_settings().await.unwrap_or_default();
+        let effective_low = match settings.performance_mode.as_str() {
+            "low-resource" => true,
+            "balanced" => false,
+            _ => low_resource,
+        };
+
+        let tantivy_dir = nexus_dir.join("tantivy_index");
+        let tantivy_fresh = !tantivy_dir.join("meta.json").exists();
+        let heap = if effective_low { 15_000_000 } else { 24_000_000 };
+        let search = Arc::new(NexusSearch::open_with_budget(&tantivy_dir, heap)?);
 
         let engine = Self {
             vault_root,
@@ -47,9 +68,14 @@ impl VaultEngine {
             search,
             io_lock: Arc::new(RwLock::new(())),
             recent_writes: Arc::new(Mutex::new(HashMap::new())),
+            low_resource: effective_low,
         };
 
-        engine.full_reindex().await?;
+        if recovered || tantivy_fresh {
+            engine.full_reindex().await?;
+        } else {
+            engine.incremental_sync().await?;
+        }
         Ok(engine)
     }
 
@@ -123,16 +149,20 @@ impl VaultEngine {
         Ok(watcher)
     }
 
-    pub async fn full_reindex(&self) -> NexusResult<()> {
+    pub async fn incremental_sync(&self) -> NexusResult<()> {
         let _guard = self.io_lock.write().await;
-        let mut live_paths = HashSet::new();
-        self.search.clear_and_commit()?;
+        let existing = self.db.list_note_fingerprints().await?;
+        let mut live_paths = HashSet::with_capacity(existing.len());
+        let mut to_index: Vec<(String, PathBuf, i64, i64, String, String, bool)> = Vec::new();
 
         for entry in WalkDir::new(&self.vault_root)
             .into_iter()
             .filter_entry(|e| {
                 if e.depth() == 0 {
                     return true;
+                }
+                if e.file_type().is_symlink() {
+                    return false;
                 }
                 let name = e.file_name().to_string_lossy();
                 name != ".nexus" && !name.starts_with('.')
@@ -149,30 +179,206 @@ impl VaultEngine {
                 continue;
             }
             let path = entry.path();
-            if path.extension().and_then(|e| e.to_str()).map(|e| e.eq_ignore_ascii_case("md")) != Some(true) {
+            if path
+                .extension()
+                .and_then(|e| e.to_str())
+                .map(|e| e.eq_ignore_ascii_case("md"))
+                != Some(true)
+            {
+                continue;
+            }
+            let Ok(rel) = to_rel_path(&self.vault_root, path) else {
+                continue;
+            };
+            live_paths.insert(rel.clone());
+
+            let Ok(meta) = entry.metadata() else {
+                continue;
+            };
+            let mtime_ns = system_time_to_ns(meta.modified().unwrap_or_else(|_| SystemTime::now()));
+            let fsize = meta.len() as i64;
+
+            if let Some(fp) = existing.get(&rel) {
+                if fp.file_mtime_ns == mtime_ns && fp.file_size == fsize {
+                    continue;
+                }
+            }
+            let created_at = format_system_time(meta.created().unwrap_or_else(|_| SystemTime::now()));
+            let updated_at = format_system_time(meta.modified().unwrap_or_else(|_| SystemTime::now()));
+            let is_new = !existing.contains_key(&rel);
+            to_index.push((rel, path.to_path_buf(), mtime_ns, fsize, created_at, updated_at, is_new));
+        }
+
+        let deleted_count = self.db.delete_notes_not_in(&live_paths).await?;
+        for rel in existing.keys() {
+            if !live_paths.contains(rel) {
+                let _ = self.search.delete_note(rel, false);
+            }
+        }
+
+        let changed_count = to_index.len();
+        if changed_count > 0 {
+            self.index_paths_in_batches(to_index, false).await?;
+        }
+
+        if changed_count > 0 || deleted_count > 0 {
+            self.db.resolve_all_links().await?;
+            self.search.commit()?;
+        }
+
+        info!(
+            "Incremental sync complete: {} live notes ({} updated, {} removed)",
+            live_paths.len(),
+            changed_count,
+            deleted_count
+        );
+        Ok(())
+    }
+
+    pub async fn full_reindex(&self) -> NexusResult<()> {
+        let _guard = self.io_lock.write().await;
+        let mut live_paths = HashSet::new();
+        self.search.clear_and_commit()?;
+        let mut to_index: Vec<(String, PathBuf, i64, i64, String, String, bool)> = Vec::new();
+
+        for entry in WalkDir::new(&self.vault_root)
+            .into_iter()
+            .filter_entry(|e| {
+                if e.depth() == 0 {
+                    return true;
+                }
+                if e.file_type().is_symlink() {
+                    return false;
+                }
+                let name = e.file_name().to_string_lossy();
+                name != ".nexus" && !name.starts_with('.')
+            })
+        {
+            let entry = match entry {
+                Ok(e) => e,
+                Err(e) => {
+                    warn!("Walkdir skip: {e}");
+                    continue;
+                }
+            };
+            if !entry.file_type().is_file() {
+                continue;
+            }
+            let path = entry.path();
+            if path
+                .extension()
+                .and_then(|e| e.to_str())
+                .map(|e| e.eq_ignore_ascii_case("md"))
+                != Some(true)
+            {
                 continue;
             }
             if let Ok(rel) = to_rel_path(&self.vault_root, path) {
                 live_paths.insert(rel.clone());
-                self.index_single_file_locked(&rel, false).await?;
+                if let Ok(meta) = entry.metadata() {
+                    let mtime_ns =
+                        system_time_to_ns(meta.modified().unwrap_or_else(|_| SystemTime::now()));
+                    let fsize = meta.len() as i64;
+                    let created_at =
+                        format_system_time(meta.created().unwrap_or_else(|_| SystemTime::now()));
+                    let updated_at =
+                        format_system_time(meta.modified().unwrap_or_else(|_| SystemTime::now()));
+                    to_index.push((
+                        rel,
+                        path.to_path_buf(),
+                        mtime_ns,
+                        fsize,
+                        created_at,
+                        updated_at,
+                        true,
+                    ));
+                }
             }
         }
 
-        self.db.delete_all_notes_not_in(&live_paths).await?;
+        self.db.delete_notes_not_in(&live_paths).await?;
+        self.index_paths_in_batches(to_index, true).await?;
         self.db.resolve_all_links().await?;
         self.search.commit()?;
         info!("Full vault reindex complete: {} markdown notes", live_paths.len());
         Ok(())
     }
 
-    async fn index_single_file(&self, rel_path: &str, commit_search: bool) -> NexusResult<()> {
-        let _guard = self.io_lock.write().await;
-        self.index_single_file_locked(rel_path, commit_search).await?;
-        self.db.resolve_all_links().await?;
+    async fn index_paths_in_batches(
+        &self,
+        items: Vec<(String, PathBuf, i64, i64, String, String, bool)>,
+        all_new: bool,
+    ) -> NexusResult<()> {
+        let batch_size = if self.low_resource { 150 } else { 300 };
+        for chunk in items.chunks(batch_size) {
+            let chunk_owned = chunk.to_vec();
+            let parsed_batch = tokio::task::spawn_blocking(move || {
+                let mut out = Vec::with_capacity(chunk_owned.len());
+                for (rel, abs, mtime_ns, fsize, created_at, updated_at, is_new) in chunk_owned {
+                    let Ok(content) = fs::read_to_string(&abs) else {
+                        continue;
+                    };
+                    let parsed = parse_markdown_opts(&content, false);
+                    let default_title = Path::new(&rel)
+                        .file_stem()
+                        .and_then(|s| s.to_str())
+                        .unwrap_or(&rel)
+                        .to_string();
+                    let title = parsed.title_override.clone().unwrap_or(default_title);
+                    let folder = Path::new(&rel)
+                        .parent()
+                        .and_then(|p| p.to_str())
+                        .unwrap_or("")
+                        .replace('\\', "/");
+                    let content_hash = sha256_hex(content.as_bytes());
+                    out.push((
+                        UpsertNoteItem {
+                            path: rel,
+                            title,
+                            folder,
+                            content_hash,
+                            parsed,
+                            file_mtime_ns: mtime_ns,
+                            file_size: fsize,
+                            created_at,
+                            updated_at,
+                        },
+                        all_new || is_new,
+                    ));
+                }
+                out
+            })
+            .await
+            .map_err(|e| NexusError::InvalidInput(format!("Indexer task panicked: {e}")))?;
+
+            let upsert_items: Vec<UpsertNoteItem> =
+                parsed_batch.iter().map(|(u, _)| u.clone()).collect();
+            self.db.upsert_notes_batch(&upsert_items).await?;
+
+            let search_items: Vec<SearchBatchItem<'_>> = parsed_batch
+                .iter()
+                .map(|(u, is_new)| SearchBatchItem {
+                    path: &u.path,
+                    title: &u.title,
+                    body: &u.parsed.plain_text,
+                    tags: &u.parsed.tags,
+                    folder: &u.folder,
+                    is_new: *is_new,
+                })
+                .collect();
+            self.search.index_notes_batch(&search_items)?;
+        }
         Ok(())
     }
 
-    async fn index_single_file_locked(&self, rel_path: &str, commit_search: bool) -> NexusResult<()> {
+    async fn index_single_file(&self, rel_path: &str, commit_search: bool) -> NexusResult<()> {
+        let _guard = self.io_lock.write().await;
+        let title = self.index_single_file_locked(rel_path, commit_search).await?;
+        self.db.resolve_links_for_note(rel_path, &title).await?;
+        Ok(())
+    }
+
+    async fn index_single_file_locked(&self, rel_path: &str, commit_search: bool) -> NexusResult<String> {
         let abs = resolve_vault_path(&self.vault_root, rel_path)?;
         if !abs.exists() || !abs.is_file() {
             return Err(NexusError::NotFound(rel_path.to_string()));
@@ -180,10 +386,12 @@ impl VaultEngine {
 
         let content = fs::read_to_string(&abs)?;
         let meta = fs::metadata(&abs)?;
+        let mtime_ns = system_time_to_ns(meta.modified().unwrap_or_else(|_| SystemTime::now()));
+        let fsize = meta.len() as i64;
         let created_at = format_system_time(meta.created().unwrap_or_else(|_| SystemTime::now()));
         let updated_at = format_system_time(meta.modified().unwrap_or_else(|_| SystemTime::now()));
 
-        let parsed = parse_markdown(&content);
+        let parsed = parse_markdown_opts(&content, false);
         let default_title = Path::new(rel_path)
             .file_stem()
             .and_then(|s| s.to_str())
@@ -197,13 +405,28 @@ impl VaultEngine {
             .replace('\\', "/");
 
         let hash = sha256_hex(content.as_bytes());
-        self.db
-            .upsert_note(rel_path, &title, &folder, &hash, &parsed, &created_at, &updated_at)
-            .await?;
-        self.search
-            .index_note(rel_path, &title, &parsed.plain_text, &parsed.tags, &folder, commit_search)?;
+        let item = UpsertNoteItem {
+            path: rel_path.to_string(),
+            title: title.clone(),
+            folder: folder.clone(),
+            content_hash: hash,
+            parsed: parsed.clone(),
+            file_mtime_ns: mtime_ns,
+            file_size: fsize,
+            created_at,
+            updated_at,
+        };
+        self.db.upsert_note(&item).await?;
+        self.search.index_note(
+            rel_path,
+            &title,
+            &parsed.plain_text,
+            &parsed.tags,
+            &folder,
+            commit_search,
+        )?;
 
-        Ok(())
+        Ok(title)
     }
 
     pub fn list_file_tree(&self, sort_order: &str) -> NexusResult<Vec<FileEntry>> {
@@ -222,7 +445,11 @@ impl VaultEngine {
                 continue;
             }
             let abs_path = entry.path();
-            let meta = entry.metadata()?;
+            let sym_meta = fs::symlink_metadata(&abs_path)?;
+            if sym_meta.file_type().is_symlink() {
+                continue;
+            }
+            let meta = sym_meta;
             let rel_path = if rel_prefix.is_empty() {
                 name.clone()
             } else {
@@ -296,7 +523,12 @@ impl VaultEngine {
 
         let outgoing_links = self.db.get_outgoing_links(&norm).await?;
         let backlinks = self.db.get_backlinks(&norm).await?;
-        let unlinked_mentions = self.find_unlinked_mentions(&norm, &title, &backlinks).await?;
+        let unlinked_mentions = if self.low_resource {
+            Vec::new()
+        } else {
+            self.find_unlinked_mentions(&norm, &title, &backlinks).await?
+        };
+        let content_hash = sha256_hex(content.as_bytes());
 
         Ok(NoteDocument {
             id,
@@ -304,6 +536,7 @@ impl VaultEngine {
             title,
             folder,
             content,
+            content_hash,
             html_preview: parsed.html_preview,
             frontmatter: parsed.frontmatter,
             headings: parsed.headings,
@@ -339,36 +572,42 @@ impl VaultEngine {
             .map(|l| l.source_path.as_str())
             .collect();
 
-        let all_notes = self.db.list_all_notes_meta().await?;
+        // Query Tantivy inverted index first so we never scan the entire vault on disk
+        let candidate_paths = self.search.find_candidate_paths(needle, 30).unwrap_or_default();
         let needle_lower = needle.to_lowercase();
         let stem_lower = stem.to_lowercase();
         let mut mentions = Vec::new();
 
-        for n in all_notes {
-            if n.path == target_path || linked_sources.contains(n.path.as_str()) {
+        for cand_path in candidate_paths {
+            if cand_path == target_path || linked_sources.contains(cand_path.as_str()) {
                 continue;
             }
-            let Ok(abs) = resolve_vault_path(&self.vault_root, &n.path) else {
+            let Ok(abs) = resolve_normalized_vault_path(&self.vault_root, &cand_path) else {
                 continue;
             };
             let Ok(content) = fs::read_to_string(abs) else {
                 continue;
             };
+            let cand_title = Path::new(&cand_path)
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or(&cand_path)
+                .to_string();
             for (idx, line) in content.lines().enumerate() {
                 let lower = line.to_lowercase();
                 if (lower.contains(&needle_lower) || lower.contains(&stem_lower))
                     && !line.contains("[[")
                 {
                     mentions.push(UnlinkedMention {
-                        source_path: n.path.clone(),
-                        source_title: n.title.clone(),
+                        source_path: cand_path.clone(),
+                        source_title: cand_title,
                         line_number: idx + 1,
                         context_snippet: line.trim().chars().take(160).collect(),
                     });
                     break;
                 }
             }
-            if mentions.len() >= 25 {
+            if mentions.len() >= 15 {
                 break;
             }
         }
@@ -390,23 +629,69 @@ impl VaultEngine {
             let _guard = self.io_lock.write().await;
             self.mark_internal_write(&norm);
             atomic_write(&abs, content.as_bytes())?;
-            self.index_single_file_locked(&norm, true).await?;
-            self.db.resolve_all_links().await?;
+            let title = self.index_single_file_locked(&norm, true).await?;
+            self.db.resolve_links_for_note(&norm, &title).await?;
+            let hash = sha256_hex(content.as_bytes());
+            let _ = self.db.record_note_version(&norm, &hash, content, "created").await;
         }
         self.read_note(&norm).await
     }
 
     pub async fn save_note(&self, rel_path: &str, content: &str) -> NexusResult<NoteDocument> {
+        self.save_note_checked(rel_path, content, None, true).await
+    }
+
+    pub async fn save_note_checked(
+        &self,
+        rel_path: &str,
+        content: &str,
+        expected_hash: Option<&str>,
+        force: bool,
+    ) -> NexusResult<NoteDocument> {
         let norm = normalize_rel_path(rel_path)?;
         let abs = resolve_vault_path(&self.vault_root, &norm)?;
         {
             let _guard = self.io_lock.write().await;
+            if abs.exists() {
+                if let Ok(disk_content) = fs::read_to_string(&abs) {
+                    let disk_hash = sha256_hex(disk_content.as_bytes());
+                    if let Some(exp) = expected_hash {
+                        if !force && disk_hash != exp {
+                            let _ = self
+                                .db
+                                .record_note_version(&norm, &disk_hash, &disk_content, "external-conflict")
+                                .await;
+                            return Err(NexusError::Conflict {
+                                path: norm,
+                                disk_hash,
+                                disk_content,
+                            });
+                        }
+                    }
+                    let _ = self
+                        .db
+                        .record_note_version(&norm, &disk_hash, &disk_content, "auto-save")
+                        .await;
+                }
+            }
             self.mark_internal_write(&norm);
             atomic_write(&abs, content.as_bytes())?;
-            self.index_single_file_locked(&norm, true).await?;
-            self.db.resolve_all_links().await?;
+            let title = self.index_single_file_locked(&norm, true).await?;
+            self.db.resolve_links_for_note(&norm, &title).await?;
         }
         self.read_note(&norm).await
+    }
+
+    pub async fn list_note_versions(&self, rel_path: &str) -> NexusResult<Vec<NoteVersionInfo>> {
+        let norm = normalize_rel_path(rel_path)?;
+        self.db.list_note_versions(&norm).await
+    }
+
+    pub async fn restore_note_version(&self, version_id: &str) -> NexusResult<NoteDocument> {
+        let Some((note_path, content)) = self.db.get_note_version_content(version_id).await? else {
+            return Err(NexusError::NotFound(format!("Version {version_id}")));
+        };
+        self.save_note_checked(&note_path, &content, None, true).await
     }
 
     pub async fn create_folder(&self, rel_path: &str) -> NexusResult<()> {
@@ -783,6 +1068,12 @@ impl VaultEngine {
         let bytes = base64::engine::general_purpose::STANDARD
             .decode(payload)
             .map_err(|e| NexusError::InvalidInput(format!("Invalid base64 data: {e}")))?;
+        let max_bytes = if self.low_resource {
+            5 * 1024 * 1024
+        } else {
+            25 * 1024 * 1024
+        };
+        validate_attachment(safe_name, bytes.len(), max_bytes)?;
         self.mark_internal_write(&rel);
         atomic_write(&abs, &bytes)?;
         Ok(rel)
@@ -1066,6 +1357,7 @@ impl VaultEngine {
         folder_prefix: Option<&str>,
     ) -> NexusResult<FolderDatabaseSummary> {
         let notes = self.db.list_all_notes_meta().await?;
+        let tags_map = self.db.list_all_tags_map().await?;
         let clean_folder = folder_prefix
             .map(|s| s.trim().trim_matches('/').replace('\\', "/"))
             .unwrap_or_default();
@@ -1088,44 +1380,9 @@ impl VaultEngine {
 
             let fm: serde_json::Value =
                 serde_json::from_str(&n.frontmatter_json).unwrap_or_else(|_| serde_json::json!({}));
-            let tags = self.db.get_note_tags(&n.path).await?;
-
-            let mut tasks = Vec::new();
-            let mut excerpt = String::new();
-            if let Ok(abs) = resolve_vault_path(&self.vault_root, &n.path) {
-                if let Ok(raw) = fs::read_to_string(&abs) {
-                    let (_, _, body, body_start) = split_frontmatter(&raw);
-                    let mut in_fence = false;
-                    let mut task_idx = 0usize;
-                    for (idx, line) in body.lines().enumerate() {
-                        let trimmed = line.trim_start();
-                        if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
-                            in_fence = !in_fence;
-                            continue;
-                        }
-                        if in_fence {
-                            continue;
-                        }
-                        if let Some(pos) = find_task_marker(line) {
-                            let checked = line.as_bytes()[pos] != b' ';
-                            let text = line[pos + 2..].trim().to_string();
-                            tasks.push(TaskItem {
-                                line_number: body_start + idx,
-                                text,
-                                checked,
-                                task_index: task_idx,
-                            });
-                            task_idx += 1;
-                        } else if excerpt.is_empty()
-                            && !trimmed.is_empty()
-                            && !trimmed.starts_with('#')
-                            && !trimmed.starts_with('>')
-                        {
-                            excerpt = trimmed.chars().take(160).collect();
-                        }
-                    }
-                }
-            }
+            let tags = tags_map.get(&n.path).cloned().unwrap_or_default();
+            let tasks = NexusDb::parse_tasks_json(&n.tasks_json);
+            let excerpt = n.excerpt.clone();
 
             let t_done = tasks.iter().filter(|t| t.checked).count();
             let t_tot = tasks.len();
@@ -1272,6 +1529,68 @@ impl VaultEngine {
         }
         self.update_frontmatter(rel_path, fm).await
     }
+
+    pub async fn write_auto_backup(&self) -> NexusResult<String> {
+        let backup = self.export_backup().await?;
+        let json = serde_json::to_vec(&backup)?;
+        let rel = ".nexus/auto-backup.json";
+        let abs = self.vault_root.join(".nexus").join("auto-backup.json");
+        atomic_write(&abs, &json)?;
+        Ok(rel.to_string())
+    }
+
+    pub async fn rebuild_database(&self) -> NexusResult<VaultStats> {
+        self.full_reindex().await?;
+        self.get_vault_stats().await
+    }
+
+    pub async fn close(&self) {
+        let _ = self.search.commit();
+        self.db.close().await;
+    }
+}
+
+pub fn detect_system_profile() -> SystemProfile {
+    let cpu_cores = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(2);
+    let total_ram_mb = detect_total_ram_mb();
+    let recommended_mode = if cpu_cores <= 2 || (total_ram_mb > 0 && total_ram_mb <= 6144) {
+        "low-resource".to_string()
+    } else {
+        "balanced".to_string()
+    };
+    SystemProfile {
+        cpu_cores,
+        total_ram_mb,
+        os_name: std::env::consts::OS.to_string(),
+        recommended_mode,
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn detect_total_ram_mb() -> u64 {
+    fs::read_to_string("/proc/meminfo")
+        .ok()
+        .and_then(|s| {
+            s.lines()
+                .find(|l| l.starts_with("MemTotal:"))
+                .and_then(|l| l.split_whitespace().nth(1))
+                .and_then(|v| v.parse::<u64>().ok())
+                .map(|kb| kb / 1024)
+        })
+        .unwrap_or(0)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn detect_total_ram_mb() -> u64 {
+    0
+}
+
+fn system_time_to_ns(st: SystemTime) -> i64 {
+    st.duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos().min(i64::MAX as u128) as i64)
+        .unwrap_or(0)
 }
 
 fn looks_like_iso_date(s: &str) -> bool {
@@ -1336,7 +1655,7 @@ fn sha256_hex(bytes: &[u8]) -> String {
     result.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-fn sort_entries(entries: &mut Vec<FileEntry>, sort_order: &str) {
+fn sort_entries(entries: &mut [FileEntry], sort_order: &str) {
     for entry in entries.iter_mut() {
         if entry.is_dir {
             sort_entries(&mut entry.children, sort_order);

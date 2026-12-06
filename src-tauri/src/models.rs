@@ -56,6 +56,7 @@ pub struct NoteDocument {
     pub title: String,
     pub folder: String,
     pub content: String,
+    pub content_hash: String,
     pub html_preview: String,
     pub frontmatter: serde_json::Value,
     pub headings: Vec<HeadingInfo>,
@@ -82,6 +83,8 @@ pub struct ParsedMarkdown {
     pub links: Vec<ParsedLink>,
     pub tags: Vec<String>,
     pub block_ids: Vec<String>,
+    pub tasks: Vec<TaskItem>,
+    pub excerpt: String,
     pub word_count: usize,
     pub char_count: usize,
     pub reading_time_minutes: usize,
@@ -199,6 +202,10 @@ fn default_secondary_accent() -> String {
     "#C93B4B".into()
 }
 
+fn default_performance_mode() -> String {
+    "auto".into()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WorkspaceSettings {
@@ -239,6 +246,8 @@ pub struct WorkspaceSettings {
     pub onboarding_completed_steps: Vec<String>,
     #[serde(default)]
     pub onboarding_dismissed: bool,
+    #[serde(default = "default_performance_mode")]
+    pub performance_mode: String, // "auto" | "balanced" | "low-resource"
 }
 
 impl Default for WorkspaceSettings {
@@ -294,6 +303,7 @@ impl Default for WorkspaceSettings {
             custom_css: String::new(),
             onboarding_completed_steps: Vec::new(),
             onboarding_dismissed: false,
+            performance_mode: "auto".into(),
         }
     }
 }
@@ -386,4 +396,23 @@ pub struct CalendarEntry {
     pub paid: Option<bool>,
     pub icon: Option<String>,
     pub tasks: Vec<TaskItem>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NoteVersionInfo {
+    pub id: String,
+    pub note_path: String,
+    pub content_hash: String,
+    pub reason: String,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SystemProfile {
+    pub cpu_cores: usize,
+    pub total_ram_mb: u64,
+    pub os_name: String,
+    pub recommended_mode: String,
 }

@@ -5,6 +5,7 @@ import type {
   EditorMode,
   FileEntry,
   NoteDocument,
+  SystemProfile,
   TabKind,
   TagCount,
   VaultStats,
@@ -62,7 +63,13 @@ const DEFAULT_SETTINGS: WorkspaceSettings = {
   customCss: "",
   onboardingCompletedSteps: [],
   onboardingDismissed: false,
+  performanceMode: "auto",
 };
+
+export interface NoteConflictState {
+  diskHash: string;
+  diskContent: string;
+}
 
 interface NexusState {
   loading: boolean;
@@ -70,6 +77,7 @@ interface NexusState {
   toast: string | null;
   vaultPath: string | null;
   stats: VaultStats | null;
+  systemProfile: SystemProfile | null;
   fileTree: FileEntry[];
   tags: TagCount[];
   bookmarks: BookmarkItem[];
@@ -80,6 +88,7 @@ interface NexusState {
   rightSidebarView: RightSidebarView;
   notesByPath: Record<string, NoteDocument>;
   draftContentByPath: Record<string, string>;
+  noteConflicts: Record<string, NoteConflictState>;
   savingPaths: Record<string, boolean>;
   expandedFolders: Record<string, boolean>;
   jumpRequest: { path: string; line: number; ts: number } | null;
@@ -113,7 +122,9 @@ interface NexusState {
 
   createNote: (path: string, content?: string) => Promise<NoteDocument | null>;
   updateDraftContent: (path: string, content: string) => void;
-  saveNoteNow: (path: string, content?: string) => Promise<void>;
+  saveNoteNow: (path: string, content?: string, opts?: { force?: boolean }) => Promise<void>;
+  resolveNoteConflict: (path: string, resolution: "reload" | "overwrite") => Promise<void>;
+  restoreNoteVersion: (versionId: string) => Promise<void>;
   createFolder: (path: string) => Promise<void>;
   renameOrMove: (oldPath: string, newPath: string) => Promise<void>;
   deleteItem: (path: string) => Promise<void>;
@@ -152,12 +163,56 @@ function makeTabId(kind: TabKind, path?: string | null): string {
   return path ? `${kind}::${path}` : `special::${kind}`;
 }
 
+export function isLowResourceEffective(
+  settings: WorkspaceSettings,
+  profile: SystemProfile | null
+): boolean {
+  if (settings.performanceMode === "low-resource") return true;
+  if (settings.performanceMode === "balanced") return false;
+  return profile?.recommendedMode === "low-resource";
+}
+
+function pruneNoteCache(
+  notesByPath: Record<string, NoteDocument>,
+  draftContentByPath: Record<string, string>,
+  settings: WorkspaceSettings,
+  maxCached: number
+): {
+  notesByPath: Record<string, NoteDocument>;
+  draftContentByPath: Record<string, string>;
+} {
+  const keys = Object.keys(notesByPath);
+  if (keys.length <= maxCached) {
+    return { notesByPath, draftContentByPath };
+  }
+  const pinned = new Set<string>();
+  for (const t of [...settings.openTabs, ...settings.secondaryTabs]) {
+    if (t.kind === "note" && t.path) pinned.add(t.path);
+  }
+  const keepSet = new Set<string>(pinned);
+  for (let i = keys.length - 1; i >= 0 && keepSet.size < maxCached; i--) {
+    keepSet.add(keys[i]);
+  }
+  const nextNotes: Record<string, NoteDocument> = {};
+  const nextDrafts: Record<string, string> = {};
+  for (const k of keys) {
+    if (keepSet.has(k)) {
+      nextNotes[k] = notesByPath[k];
+      if (draftContentByPath[k] !== undefined) {
+        nextDrafts[k] = draftContentByPath[k];
+      }
+    }
+  }
+  return { notesByPath: nextNotes, draftContentByPath: nextDrafts };
+}
+
 export const useNexusStore = create<NexusState>((set, get) => ({
   loading: true,
   error: null,
   toast: null,
   vaultPath: null,
   stats: null,
+  systemProfile: null,
   fileTree: [],
   tags: [],
   bookmarks: [],
@@ -168,6 +223,7 @@ export const useNexusStore = create<NexusState>((set, get) => ({
   rightSidebarView: "backlinks",
   notesByPath: {},
   draftContentByPath: {},
+  noteConflicts: {},
   savingPaths: {},
   expandedFolders: {},
   jumpRequest: null,
@@ -186,9 +242,10 @@ export const useNexusStore = create<NexusState>((set, get) => ({
     set({ loading: true, error: null });
     try {
       const res = await nexusApi.openVault(vaultPath);
-      const [tags, bookmarks] = await Promise.all([
+      const [tags, bookmarks, systemProfile] = await Promise.all([
         nexusApi.getAllTags(),
         nexusApi.listBookmarks(),
+        nexusApi.getSystemProfile().catch(() => null),
       ]);
 
       const mergedSettings: WorkspaceSettings = {
@@ -206,6 +263,7 @@ export const useNexusStore = create<NexusState>((set, get) => ({
         loading: false,
         vaultPath: res.vaultPath,
         stats: res.stats,
+        systemProfile,
         fileTree: res.tree,
         tags,
         bookmarks,
@@ -332,10 +390,20 @@ export const useNexusStore = create<NexusState>((set, get) => ({
         };
         persistSettingsDebounced(nextSettings);
 
+        const maxCache = isLowResourceEffective(nextSettings, s.systemProfile)
+          ? 15
+          : 40;
+        const pruned = pruneNoteCache(
+          nextNotes,
+          nextDrafts,
+          nextSettings,
+          maxCache
+        );
+
         return {
           activePane: pane,
-          notesByPath: nextNotes,
-          draftContentByPath: nextDrafts,
+          notesByPath: pruned.notesByPath,
+          draftContentByPath: pruned.draftContentByPath,
           expandedFolders: nextExpanded,
           settings: nextSettings,
           jumpRequest: opts?.line
@@ -485,8 +553,19 @@ export const useNexusStore = create<NexusState>((set, get) => ({
         splitPaneEnabled: splitStillOpen,
       };
       persistSettingsDebounced(nextSettings);
+      const maxCache = isLowResourceEffective(nextSettings, s.systemProfile)
+        ? 15
+        : 40;
+      const pruned = pruneNoteCache(
+        s.notesByPath,
+        s.draftContentByPath,
+        nextSettings,
+        maxCache
+      );
       return {
         settings: nextSettings,
+        notesByPath: pruned.notesByPath,
+        draftContentByPath: pruned.draftContentByPath,
         activePane: !splitStillOpen ? "primary" : s.activePane,
       };
     });
@@ -549,20 +628,26 @@ export const useNexusStore = create<NexusState>((set, get) => ({
     }, 350);
   },
 
-  saveNoteNow: async (path, explicitContent) => {
+  saveNoteNow: async (path, explicitContent, opts) => {
     if (noteSaveTimers[path]) {
       clearTimeout(noteSaveTimers[path]);
       delete noteSaveTimers[path];
     }
     const content = explicitContent ?? get().draftContentByPath[path];
     if (content === undefined) return;
+    const expectedHash = get().notesByPath[path]?.contentHash ?? null;
 
     set((s) => ({
       savingPaths: { ...s.savingPaths, [path]: true },
     }));
 
     try {
-      const updated = await nexusApi.saveNote(path, content);
+      const updated = await nexusApi.saveNoteChecked(
+        path,
+        content,
+        expectedHash,
+        opts?.force ?? false
+      );
       set((s) => {
         const updateTabs = (tabs: WorkspaceTab[]) =>
           tabs.map((t) =>
@@ -575,8 +660,11 @@ export const useNexusStore = create<NexusState>((set, get) => ({
           openTabs: updateTabs(s.settings.openTabs),
           secondaryTabs: updateTabs(s.settings.secondaryTabs),
         };
+        const nextConflicts = { ...s.noteConflicts };
+        delete nextConflicts[path];
         return {
           notesByPath: { ...s.notesByPath, [path]: updated },
+          noteConflicts: nextConflicts,
           savingPaths: { ...s.savingPaths, [path]: false },
           settings: nextSettings,
         };
@@ -587,11 +675,71 @@ export const useNexusStore = create<NexusState>((set, get) => ({
         nexusApi.getAllTags(),
       ]);
       set({ stats, tags });
-    } catch (e) {
+    } catch (e: unknown) {
+      const errObj =
+        typeof e === "object" && e !== null
+          ? (e as { code?: string; diskHash?: string; diskContent?: string; message?: string })
+          : null;
+      if (
+        errObj?.code === "CONFLICT" &&
+        typeof errObj.diskHash === "string" &&
+        typeof errObj.diskContent === "string"
+      ) {
+        set((s) => ({
+          savingPaths: { ...s.savingPaths, [path]: false },
+          noteConflicts: {
+            ...s.noteConflicts,
+            [path]: {
+              diskHash: errObj.diskHash!,
+              diskContent: errObj.diskContent!,
+            },
+          },
+          toast: `External edit conflict on ${path}. Choose Reload or Keep Mine.`,
+        }));
+        return;
+      }
       set((s) => ({
         savingPaths: { ...s.savingPaths, [path]: false },
-        toast: `Save error: ${String(e)}`,
+        toast: `Save error: ${errObj?.message ?? String(e)}`,
       }));
+    }
+  },
+
+  resolveNoteConflict: async (path, resolution) => {
+    if (resolution === "reload") {
+      const doc = await nexusApi.readNote(path);
+      set((s) => {
+        const nextConflicts = { ...s.noteConflicts };
+        delete nextConflicts[path];
+        return {
+          notesByPath: { ...s.notesByPath, [path]: doc },
+          draftContentByPath: { ...s.draftContentByPath, [path]: doc.content },
+          noteConflicts: nextConflicts,
+          toast: `Reloaded ${path} from disk`,
+        };
+      });
+    } else {
+      await get().saveNoteNow(path, undefined, { force: true });
+      set({ toast: `Saved your version to ${path}` });
+    }
+  },
+
+  restoreNoteVersion: async (versionId) => {
+    try {
+      const doc = await nexusApi.restoreNoteVersion(versionId);
+      set((s) => {
+        const nextConflicts = { ...s.noteConflicts };
+        delete nextConflicts[doc.path];
+        return {
+          notesByPath: { ...s.notesByPath, [doc.path]: doc },
+          draftContentByPath: { ...s.draftContentByPath, [doc.path]: doc.content },
+          noteConflicts: nextConflicts,
+          toast: `Restored previous version of ${doc.title}`,
+        };
+      });
+      await get().refreshVault();
+    } catch (e) {
+      set({ toast: `Failed to restore version: ${String(e)}` });
     }
   },
 

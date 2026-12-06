@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   ChevronDown,
   ChevronRight,
@@ -61,6 +61,20 @@ export const FileExplorer: React.FC = () => {
   const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
   const [draggedPath, setDraggedPath] = useState<string | null>(null);
   const [dragOverFolder, setDragOverFolder] = useState<string | null>(null);
+  const listContainerRef = useRef<HTMLDivElement>(null);
+  const [scrollTop, setScrollTop] = useState(0);
+  const [viewportHeight, setViewportHeight] = useState(600);
+
+  useEffect(() => {
+    const el = listContainerRef.current;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    setViewportHeight(el.clientHeight || 600);
+    const ro = new ResizeObserver(() => {
+      setViewportHeight(el.clientHeight || 600);
+    });
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
 
   const activeNotePath = useMemo(() => {
     const activeId = settings.activeTabId;
@@ -88,6 +102,24 @@ export const FileExplorer: React.FC = () => {
     };
     return filterEntries(fileTree);
   }, [fileTree, filterText]);
+
+  const flatRows = useMemo(() => {
+    const out: Array<{ entry: FileEntry; depth: number }> = [];
+    const walk = (items: FileEntry[], depth: number) => {
+      for (const item of items) {
+        out.push({ entry: item, depth });
+        if (item.isDir && (expandedFolders[item.path] || Boolean(filterText.trim()))) {
+          walk(item.children, depth + 1);
+        }
+      }
+    };
+    walk(filteredTree, 0);
+    return out;
+  }, [filteredTree, expandedFolders, filterText]);
+
+  const useVirtualTree =
+    flatRows.length > 120 && creatingIn === null && renamingPath === null;
+  const ROW_HEIGHT = 28;
 
   const handleCreateSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -157,7 +189,7 @@ export const FileExplorer: React.FC = () => {
     setDraggedPath(null);
   };
 
-  const renderEntry = (entry: FileEntry, depth: number) => {
+  const renderRow = (entry: FileEntry, depth: number) => {
     const isExpanded = filterText.trim()
       ? true
       : Boolean(expandedFolders[entry.path]);
@@ -180,102 +212,110 @@ export const FileExplorer: React.FC = () => {
     );
 
     return (
-      <div key={entry.path}>
-        <div
-          draggable={!isRenaming}
-          onDragStart={(e) => {
-            e.stopPropagation();
-            setDraggedPath(entry.path);
-          }}
-          onDragOver={(e) => {
-            if (entry.isDir && draggedPath && draggedPath !== entry.path) {
-              e.preventDefault();
-              setDragOverFolder(entry.path);
-            }
-          }}
-          onDragLeave={() => {
-            if (dragOverFolder === entry.path) setDragOverFolder(null);
-          }}
-          onDrop={(e) => {
-            if (entry.isDir) {
-              e.preventDefault();
-              e.stopPropagation();
-              handleDropOnFolder(entry.path);
-            }
-          }}
-          onClick={() => {
-            setContextMenu(null);
-            if (entry.isDir) {
-              toggleFolderExpanded(entry.path);
-            } else if (entry.extension === "canvas") {
-              openCanvas(entry.path);
-            } else if (entry.extension === "md") {
-              openNote(entry.path);
-            }
-          }}
-          onContextMenu={(e) => {
+      <div
+        draggable={!isRenaming}
+        onDragStart={(e) => {
+          e.stopPropagation();
+          setDraggedPath(entry.path);
+        }}
+        onDragOver={(e) => {
+          if (entry.isDir && draggedPath && draggedPath !== entry.path) {
             e.preventDefault();
+            setDragOverFolder(entry.path);
+          }
+        }}
+        onDragLeave={() => {
+          if (dragOverFolder === entry.path) setDragOverFolder(null);
+        }}
+        onDrop={(e) => {
+          if (entry.isDir) {
+            e.preventDefault();
+            e.stopPropagation();
+            handleDropOnFolder(entry.path);
+          }
+        }}
+        onClick={() => {
+          setContextMenu(null);
+          if (entry.isDir) {
+            toggleFolderExpanded(entry.path);
+          } else if (entry.extension === "canvas") {
+            openCanvas(entry.path);
+          } else if (entry.extension === "md") {
+            openNote(entry.path);
+          }
+        }}
+        onContextMenu={(e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          setContextMenu({ x: e.clientX, y: e.clientY, entry });
+        }}
+        style={{ paddingLeft: `${depth * 14 + 8}px` }}
+        className={`group flex h-[28px] cursor-pointer items-center gap-1.5 rounded-md py-1 pr-2 text-[13px] transition-colors select-none ${
+          isDropTarget
+            ? "bg-[var(--accent-soft)] ring-1 ring-[var(--accent)]"
+            : isActive
+            ? "bg-[var(--accent-soft)] text-[var(--text-primary)] font-medium"
+            : "text-[var(--text-secondary)] hover:bg-[var(--bg-tertiary)] hover:text-[var(--text-primary)]"
+        }`}
+      >
+        {entry.isDir ? (
+          <span className="flex h-4 w-4 items-center justify-center opacity-70">
+            {isExpanded ? (
+              <ChevronDown className="h-3 w-3" />
+            ) : (
+              <ChevronRight className="h-3 w-3" />
+            )}
+          </span>
+        ) : (
+          <span className="w-4 shrink-0" />
+        )}
+        {icon}
+        {isRenaming ? (
+          <form
+            onSubmit={(e) => handleRenameSubmit(e, entry)}
+            className="flex-1"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <input
+              autoFocus
+              value={renameValue}
+              onChange={(e) => setRenameValue(e.target.value)}
+              onBlur={(e) => handleRenameSubmit(e as unknown as React.FormEvent, entry)}
+              onKeyDown={(e) => {
+                if (e.key === "Escape") setRenamingPath(null);
+              }}
+              className="w-full rounded bg-[var(--bg-primary)] px-1.5 py-0.5 text-xs text-[var(--text-primary)] outline-none ring-1 ring-[var(--accent)]"
+            />
+          </form>
+        ) : (
+          <span className="flex-1 truncate">
+            {entry.extension === "md"
+              ? entry.name.replace(/\.md$/i, "")
+              : entry.name}
+          </span>
+        )}
+        <button
+          type="button"
+          title="More options"
+          onClick={(e) => {
             e.stopPropagation();
             setContextMenu({ x: e.clientX, y: e.clientY, entry });
           }}
-          style={{ paddingLeft: `${depth * 14 + 8}px` }}
-          className={`group flex cursor-pointer items-center gap-1.5 rounded-md py-1 pr-2 text-[13px] transition-colors select-none ${
-            isDropTarget
-              ? "bg-[var(--accent-soft)] ring-1 ring-[var(--accent)]"
-              : isActive
-              ? "bg-[var(--accent-soft)] text-[var(--text-primary)] font-medium"
-              : "text-[var(--text-secondary)] hover:bg-[var(--bg-tertiary)] hover:text-[var(--text-primary)]"
-          }`}
+          className="opacity-0 group-hover:opacity-100 rounded p-0.5 hover:bg-[var(--bg-primary)]"
         >
-          {entry.isDir ? (
-            <span className="flex h-4 w-4 items-center justify-center opacity-70">
-              {isExpanded ? (
-                <ChevronDown className="h-3 w-3" />
-              ) : (
-                <ChevronRight className="h-3 w-3" />
-              )}
-            </span>
-          ) : (
-            <span className="w-4 shrink-0" />
-          )}
-          {icon}
-          {isRenaming ? (
-            <form
-              onSubmit={(e) => handleRenameSubmit(e, entry)}
-              className="flex-1"
-              onClick={(e) => e.stopPropagation()}
-            >
-              <input
-                autoFocus
-                value={renameValue}
-                onChange={(e) => setRenameValue(e.target.value)}
-                onBlur={(e) => handleRenameSubmit(e as unknown as React.FormEvent, entry)}
-                onKeyDown={(e) => {
-                  if (e.key === "Escape") setRenamingPath(null);
-                }}
-                className="w-full rounded bg-[var(--bg-primary)] px-1.5 py-0.5 text-xs text-[var(--text-primary)] outline-none ring-1 ring-[var(--accent)]"
-              />
-            </form>
-          ) : (
-            <span className="flex-1 truncate">
-              {entry.extension === "md"
-                ? entry.name.replace(/\.md$/i, "")
-                : entry.name}
-            </span>
-          )}
-          <button
-            type="button"
-            title="More options"
-            onClick={(e) => {
-              e.stopPropagation();
-              setContextMenu({ x: e.clientX, y: e.clientY, entry });
-            }}
-            className="opacity-0 group-hover:opacity-100 rounded p-0.5 hover:bg-[var(--bg-primary)]"
-          >
-            <MoreHorizontal className="h-3.5 w-3.5" />
-          </button>
-        </div>
+          <MoreHorizontal className="h-3.5 w-3.5" />
+        </button>
+      </div>
+    );
+  };
 
+  const renderEntry = (entry: FileEntry, depth = 0): React.ReactNode => {
+    const isExpanded = filterText.trim()
+      ? true
+      : Boolean(expandedFolders[entry.path]);
+    return (
+      <div key={entry.path}>
+        {renderRow(entry, depth)}
         {entry.isDir && isExpanded && (
           <div>
             {creatingIn?.parent === entry.path && (
@@ -401,7 +441,11 @@ export const FileExplorer: React.FC = () => {
       </div>
 
       {/* Tree */}
-      <div className="flex-1 overflow-y-auto px-1.5 py-1.5">
+      <div
+        ref={listContainerRef}
+        onScroll={(e) => setScrollTop(e.currentTarget.scrollTop)}
+        className="flex-1 overflow-y-auto px-1.5 py-1.5"
+      >
         {creatingIn?.parent === "" && (
           <form onSubmit={handleCreateSubmit} className="mb-1 px-2">
             <input
@@ -438,6 +482,29 @@ export const FileExplorer: React.FC = () => {
               </button>
             )}
           </div>
+        ) : useVirtualTree ? (
+          (() => {
+            const totalHeight = flatRows.length * ROW_HEIGHT;
+            const startIdx = Math.max(0, Math.floor(scrollTop / ROW_HEIGHT) - 10);
+            const endIdx = Math.min(
+              flatRows.length,
+              Math.ceil((scrollTop + viewportHeight) / ROW_HEIGHT) + 10
+            );
+            const slice = flatRows.slice(startIdx, endIdx);
+            return (
+              <div style={{ height: `${totalHeight}px`, position: "relative" }}>
+                <div
+                  style={{
+                    transform: `translateY(${startIdx * ROW_HEIGHT}px)`,
+                  }}
+                >
+                  {slice.map(({ entry, depth }) => (
+                    <div key={entry.path}>{renderRow(entry, depth)}</div>
+                  ))}
+                </div>
+              </div>
+            );
+          })()
         ) : (
           filteredTree.map((entry) => renderEntry(entry, 0))
         )}

@@ -9,6 +9,41 @@ const RESERVED_WINDOWS_NAMES: &[&str] = &[
     "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
 ];
 
+const BLOCKED_ATTACHMENT_EXTENSIONS: &[&str] = &[
+    "exe", "bat", "cmd", "ps1", "psm1", "vbs", "vbe", "js", "jse", "wsf", "wsh", "msi", "msp",
+    "dll", "scr", "com", "pif", "hta", "cpl", "reg", "lnk", "jar", "app", "sh",
+];
+
+/// Validate an attachment filename and decoded byte payload size.
+pub fn validate_attachment(filename: &str, bytes_len: usize, max_bytes: usize) -> NexusResult<String> {
+    if bytes_len > max_bytes {
+        return Err(NexusError::InvalidInput(format!(
+            "Attachment exceeds maximum allowed size of {} MB",
+            max_bytes / (1024 * 1024)
+        )));
+    }
+    let safe_name = Path::new(filename)
+        .file_name()
+        .and_then(|s| s.to_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| NexusError::InvalidInput("Invalid attachment filename".into()))?;
+
+    if safe_name.contains("..") || safe_name.contains('\0') {
+        return Err(NexusError::InvalidPath("Invalid attachment filename".into()));
+    }
+
+    if let Some(ext) = Path::new(safe_name).extension().and_then(|e| e.to_str()) {
+        if BLOCKED_ATTACHMENT_EXTENSIONS.contains(&ext.to_ascii_lowercase().as_str()) {
+            return Err(NexusError::InvalidInput(format!(
+                "Executable/script attachment extension '.{ext}' is blocked for security"
+            )));
+        }
+    }
+
+    Ok(safe_name.to_string())
+}
+
 /// Normalize relative vault paths to forward-slash strings and reject traversal or invalid segments.
 pub fn normalize_rel_path(rel_path: &str) -> NexusResult<String> {
     let trimmed = rel_path.trim().replace('\\', "/");
@@ -52,7 +87,6 @@ pub fn normalize_rel_path(rel_path: &str) -> NexusResult<String> {
         return Err(NexusError::InvalidPath("Path resolved to empty".into()));
     }
 
-    // Disallow touching internal .nexus metadata directory directly
     if clean_parts[0] == ".nexus" {
         return Err(NexusError::InvalidPath(
             "Access to internal .nexus directory is restricted".into(),
@@ -62,17 +96,28 @@ pub fn normalize_rel_path(rel_path: &str) -> NexusResult<String> {
     Ok(clean_parts.join("/"))
 }
 
-/// Resolve a relative vault path against `vault_root` and guarantee it remains inside `vault_root`.
+/// Resolve a relative vault path against `vault_root`, reject symlinks, and guarantee it stays inside `vault_root`.
 pub fn resolve_vault_path(vault_root: &Path, rel_path: &str) -> NexusResult<PathBuf> {
     let normalized = normalize_rel_path(rel_path)?;
+    resolve_normalized_vault_path(vault_root, &normalized)
+}
+
+/// Fast path when `rel_path` is already normalized.
+pub fn resolve_normalized_vault_path(vault_root: &Path, normalized: &str) -> NexusResult<PathBuf> {
     let canonical_root = fs::canonicalize(vault_root)?;
 
     let mut candidate = canonical_root.clone();
     for segment in normalized.split('/') {
         candidate.push(segment);
+        if let Ok(sym_meta) = fs::symlink_metadata(&candidate) {
+            if sym_meta.file_type().is_symlink() {
+                return Err(NexusError::InvalidPath(format!(
+                    "Symlinks are not permitted inside the vault: {normalized}"
+                )));
+            }
+        }
     }
 
-    // Verify every existing ancestor does not escape via symlink/junction
     let mut probe = candidate.as_path();
     while !probe.exists() {
         match probe.parent() {
@@ -87,10 +132,11 @@ pub fn resolve_vault_path(vault_root: &Path, rel_path: &str) -> NexusResult<Path
         ));
     }
 
-    // Extra component check on the joined path
-    for comp in candidate.strip_prefix(&canonical_root).map_err(|_| {
-        NexusError::InvalidPath("Candidate path is outside vault root".into())
-    })?.components() {
+    for comp in candidate
+        .strip_prefix(&canonical_root)
+        .map_err(|_| NexusError::InvalidPath("Candidate path is outside vault root".into()))?
+        .components()
+    {
         if matches!(comp, Component::ParentDir | Component::RootDir | Component::Prefix(_)) {
             return Err(NexusError::InvalidPath("Invalid path component".into()));
         }
@@ -140,7 +186,7 @@ mod tests {
     use tempfile::tempdir;
 
     #[test]
-    fn rejects_path_traversal() {
+    fn rejects_path_traversal_and_dangerous_attachments() {
         let dir = tempdir().unwrap();
         assert!(resolve_vault_path(dir.path(), "../secret.md").is_err());
         assert!(resolve_vault_path(dir.path(), "notes/../../secret.md").is_err());
@@ -148,6 +194,10 @@ mod tests {
         assert!(resolve_vault_path(dir.path(), "C:\\Windows\\system32").is_err());
         assert!(resolve_vault_path(dir.path(), ".nexus/nexus.db").is_err());
         assert!(resolve_vault_path(dir.path(), "CON.md").is_err());
+        assert!(validate_attachment("payload.exe", 1024, 10_000_000).is_err());
+        assert!(validate_attachment("script.ps1", 1024, 10_000_000).is_err());
+        assert!(validate_attachment("huge.png", 30_000_000, 25_000_000).is_err());
+        assert!(validate_attachment("diagram.png", 1024, 25_000_000).is_ok());
     }
 
     #[test]

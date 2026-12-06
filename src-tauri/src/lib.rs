@@ -9,10 +9,10 @@ pub mod vault;
 use crate::error::{NexusError, NexusResult};
 use crate::models::{
     BackupPayload, BookmarkItem, CalendarEntry, FileEntry, FolderDatabaseSummary, GraphData,
-    IntegrityReport, NoteDocument, RenameResult, SearchHit, SearchQuery, TagCount, VaultStats,
-    WorkspaceSettings,
+    IntegrityReport, NoteDocument, NoteVersionInfo, RenameResult, SearchHit, SearchQuery,
+    SystemProfile, TagCount, VaultStats, WorkspaceSettings,
 };
-use crate::vault::VaultEngine;
+use crate::vault::{detect_system_profile, VaultEngine};
 use notify::RecommendedWatcher;
 use serde::Serialize;
 use std::path::PathBuf;
@@ -33,6 +33,12 @@ pub struct VaultInitResult {
 pub struct AppState {
     engine: RwLock<Option<Arc<VaultEngine>>>,
     watcher: Mutex<Option<RecommendedWatcher>>,
+}
+
+impl Default for AppState {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl AppState {
@@ -159,6 +165,54 @@ async fn save_note(
 ) -> NexusResult<NoteDocument> {
     let eng = state.get_engine().await?;
     eng.save_note(&path, &content).await
+}
+
+#[tauri::command]
+async fn save_note_checked(
+    state: State<'_, AppState>,
+    path: String,
+    content: String,
+    expected_hash: Option<String>,
+    force: Option<bool>,
+) -> NexusResult<NoteDocument> {
+    let eng = state.get_engine().await?;
+    eng.save_note_checked(&path, &content, expected_hash.as_deref(), force.unwrap_or(false))
+        .await
+}
+
+#[tauri::command]
+async fn list_note_versions(
+    state: State<'_, AppState>,
+    path: String,
+) -> NexusResult<Vec<NoteVersionInfo>> {
+    let eng = state.get_engine().await?;
+    eng.list_note_versions(&path).await
+}
+
+#[tauri::command]
+async fn restore_note_version(
+    state: State<'_, AppState>,
+    version_id: String,
+) -> NexusResult<NoteDocument> {
+    let eng = state.get_engine().await?;
+    eng.restore_note_version(&version_id).await
+}
+
+#[tauri::command]
+fn get_system_profile() -> NexusResult<SystemProfile> {
+    Ok(detect_system_profile())
+}
+
+#[tauri::command]
+async fn write_auto_backup(state: State<'_, AppState>) -> NexusResult<String> {
+    let eng = state.get_engine().await?;
+    eng.write_auto_backup().await
+}
+
+#[tauri::command]
+async fn rebuild_database(state: State<'_, AppState>) -> NexusResult<VaultStats> {
+    let eng = state.get_engine().await?;
+    eng.rebuild_database().await
 }
 
 #[tauri::command]
@@ -437,6 +491,12 @@ pub fn run() {
             read_note,
             create_note,
             save_note,
+            save_note_checked,
+            list_note_versions,
+            restore_note_version,
+            get_system_profile,
+            write_auto_backup,
+            rebuild_database,
             create_folder,
             rename_or_move,
             delete_item,

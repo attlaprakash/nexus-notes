@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from "react";
+import React, { Suspense, lazy, useMemo, useState } from "react";
 import {
   ArrowUpRight,
   GitFork,
@@ -10,7 +10,10 @@ import {
 } from "lucide-react";
 import { nexusApi } from "../services/tauriClient";
 import { useNexusStore } from "../store/useNexusStore";
-import { GraphView } from "./GraphView";
+
+const GraphView = lazy(() =>
+  import("./GraphView").then((m) => ({ default: m.GraphView }))
+);
 
 export const RightSidebar: React.FC = () => {
   const {
@@ -398,7 +401,15 @@ export const RightSidebar: React.FC = () => {
 
             {rightSidebarView === "local-graph" && (
               <div className="h-80 w-full overflow-hidden rounded-lg border border-[var(--border-color)] bg-[var(--bg-primary)]">
-                <GraphView localRoot={activeNote.path} compact />
+                <Suspense
+                  fallback={
+                    <div className="flex h-full items-center justify-center text-xs text-[var(--text-muted)]">
+                      Loading graph...
+                    </div>
+                  }
+                >
+                  <GraphView localRoot={activeNote.path} compact />
+                </Suspense>
               </div>
             )}
           </>

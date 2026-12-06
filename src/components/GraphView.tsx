@@ -2,7 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from "react";
 import * as d3 from "d3";
 import { EyeOff, Filter, GitFork, RefreshCw, Search } from "lucide-react";
 import { nexusApi } from "../services/tauriClient";
-import { useNexusStore } from "../store/useNexusStore";
+import { isLowResourceEffective, useNexusStore } from "../store/useNexusStore";
 import type { GraphData, GraphNode } from "../types/nexus";
 
 interface GraphViewProps {
@@ -19,8 +19,9 @@ export const GraphView: React.FC<GraphViewProps> = ({
   localRoot = null,
   compact = false,
 }) => {
-  const { openNote, createNote, tags, settings } = useNexusStore();
+  const { openNote, createNote, tags, settings, systemProfile } = useNexusStore();
   const svgRef = useRef<SVGSVGElement>(null);
+  const canvasRef = useRef<HTMLCanvasElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
 
   const [graphData, setGraphData] = useState<GraphData>({
@@ -79,26 +80,15 @@ export const GraphView: React.FC<GraphViewProps> = ({
     };
   }, [graphData, searchText]);
 
+  const lowResource = isLowResourceEffective(settings, systemProfile);
+  const useCanvasRenderer = lowResource || filteredData.nodes.length > 350;
+
   useEffect(() => {
-    const svgEl = svgRef.current;
     const container = containerRef.current;
-    if (!svgEl || !container) return;
+    if (!container) return;
 
     const width = container.clientWidth || 600;
     const height = container.clientHeight || 400;
-
-    const svg = d3.select(svgEl);
-    svg.selectAll("*").remove();
-
-    const g = svg.append("g");
-
-    const zoom = d3
-      .zoom<SVGSVGElement, unknown>()
-      .scaleExtent([0.15, 5])
-      .on("zoom", (event) => {
-        g.attr("transform", event.transform.toString());
-      });
-    svg.call(zoom);
 
     const nodes: SimNode[] = filteredData.nodes.map((n) => ({ ...n }));
     const nodeById = new Map(nodes.map((n) => [n.id, n]));
@@ -123,6 +113,7 @@ export const GraphView: React.FC<GraphViewProps> = ({
 
     const simulation = d3
       .forceSimulation<SimNode>(nodes)
+      .alphaDecay(useCanvasRenderer ? 0.06 : 0.0228)
       .force(
         "link",
         d3
@@ -130,12 +121,151 @@ export const GraphView: React.FC<GraphViewProps> = ({
           .id((d) => d.id)
           .distance(compact ? 65 : 100)
       )
-      .force("charge", d3.forceManyBody().strength(compact ? -160 : -240))
+      .force("charge", d3.forceManyBody().strength(compact ? -140 : -220))
       .force("center", d3.forceCenter(width / 2, height / 2))
       .force(
         "collision",
         d3.forceCollide<SimNode>().radius((d) => 12 + Math.min(d.linkCount * 2, 16))
       );
+
+    if (useCanvasRenderer) {
+      const canvasEl = canvasRef.current;
+      if (!canvasEl) {
+        simulation.stop();
+        return;
+      }
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      canvasEl.width = width * dpr;
+      canvasEl.height = height * dpr;
+      canvasEl.style.width = `${width}px`;
+      canvasEl.style.height = `${height}px`;
+      const ctx = canvasEl.getContext("2d");
+      if (!ctx) {
+        simulation.stop();
+        return;
+      }
+
+      let transform = d3.zoomIdentity;
+      let localHoverId: string | null = null;
+
+      const draw = () => {
+        ctx.save();
+        ctx.clearRect(0, 0, canvasEl.width, canvasEl.height);
+        ctx.scale(dpr, dpr);
+        ctx.translate(transform.x, transform.y);
+        ctx.scale(transform.k, transform.k);
+
+        const neighbors = localHoverId ? adjacency.get(localHoverId) ?? new Set<string>() : null;
+        for (const l of links) {
+          const s = l.source as SimNode;
+          const t = l.target as SimNode;
+          const active = localHoverId && (s.id === localHoverId || t.id === localHoverId);
+          ctx.beginPath();
+          ctx.moveTo(s.x ?? 0, s.y ?? 0);
+          ctx.lineTo(t.x ?? 0, t.y ?? 0);
+          ctx.strokeStyle = active
+            ? settings.accentColor || "#2E7D5B"
+            : "rgba(100,116,139," + (localHoverId ? "0.1" : "0.42") + ")";
+          ctx.lineWidth = (active ? 1.8 : 1) / Math.max(transform.k, 0.5);
+          ctx.stroke();
+        }
+
+        const showLabels = transform.k >= 0.9 || nodes.length <= 250;
+        ctx.font = `${compact ? 10 : 11}px sans-serif`;
+        ctx.textAlign = "center";
+
+        for (const n of nodes) {
+          const x = n.x ?? 0;
+          const y = n.y ?? 0;
+          const r = 4.5 + Math.min(n.linkCount * 1.2, 10);
+          const highlighted = !localHoverId || n.id === localHoverId || Boolean(neighbors?.has(n.id));
+          ctx.globalAlpha = highlighted ? (n.isUnresolved ? 0.55 : 0.94) : 0.18;
+          ctx.beginPath();
+          ctx.arc(x, y, r, 0, Math.PI * 2);
+          ctx.fillStyle =
+            localRoot && n.path === localRoot
+              ? "#f59e0b"
+              : n.isUnresolved
+              ? "#64748b"
+              : n.isOrphan
+              ? "#475569"
+              : settings.accentColor || "#2E7D5B";
+          ctx.fill();
+          if (showLabels || n.id === localHoverId) {
+            ctx.fillStyle = settings.theme === "light" ? "#1e293b" : "#cbd5e1";
+            ctx.fillText(n.title, x, y + r + 11);
+          }
+        }
+        ctx.globalAlpha = 1;
+        ctx.restore();
+      };
+
+      const canvasSel = d3.select(canvasEl);
+      const zoom = d3
+        .zoom<HTMLCanvasElement, unknown>()
+        .scaleExtent([0.1, 5])
+        .on("zoom", (event) => {
+          transform = event.transform;
+          draw();
+        });
+      canvasSel.call(zoom);
+
+      const pickNode = (clientX: number, clientY: number): SimNode | null => {
+        const rect = canvasEl.getBoundingClientRect();
+        const gx = (clientX - rect.left - transform.x) / transform.k;
+        const gy = (clientY - rect.top - transform.y) / transform.k;
+        for (let i = nodes.length - 1; i >= 0; i--) {
+          const n = nodes[i];
+          const r = 6 + Math.min(n.linkCount * 1.2, 10);
+          const dx = (n.x ?? 0) - gx;
+          const dy = (n.y ?? 0) - gy;
+          if (dx * dx + dy * dy <= r * r * 1.5) return n;
+        }
+        return null;
+      };
+
+      canvasEl.onmousemove = (ev) => {
+        const hit = pickNode(ev.clientX, ev.clientY);
+        const nextId = hit?.id ?? null;
+        if (nextId !== localHoverId) {
+          localHoverId = nextId;
+          canvasEl.style.cursor = nextId ? "pointer" : "grab";
+          draw();
+        }
+      };
+      canvasEl.onclick = (ev) => {
+        const hit = pickNode(ev.clientX, ev.clientY);
+        if (!hit) return;
+        if (hit.isUnresolved) createNote(`${hit.title}.md`);
+        else openNote(hit.path);
+      };
+
+      simulation.on("tick", draw);
+      return () => {
+        simulation.stop();
+        canvasEl.onmousemove = null;
+        canvasEl.onclick = null;
+      };
+    }
+
+    const svgEl = svgRef.current;
+    if (!svgEl) {
+      simulation.stop();
+      return;
+    }
+
+    const svg = d3.select(svgEl);
+    svg.selectAll("*").remove();
+
+    const g = svg.append("g");
+
+    const zoom = d3
+      .zoom<SVGSVGElement, unknown>()
+      .scaleExtent([0.15, 5])
+      .on("zoom", (event) => {
+        g.attr("transform", event.transform.toString());
+      });
+    svg.call(zoom);
 
     const linkSelection = g
       .append("g")
@@ -249,7 +379,7 @@ export const GraphView: React.FC<GraphViewProps> = ({
     return () => {
       simulation.stop();
     };
-  }, [filteredData, localRoot, compact, settings.accentColor, settings.theme]);
+  }, [filteredData, localRoot, compact, settings.accentColor, settings.theme, useCanvasRenderer]);
 
   useEffect(() => {
     const fn = (
@@ -361,12 +491,14 @@ export const GraphView: React.FC<GraphViewProps> = ({
         </div>
       </div>
 
-      {/* SVG Canvas */}
+      {/* SVG or Canvas Graph */}
       <div ref={containerRef} className="relative flex-1 overflow-hidden">
         {filteredData.nodes.length === 0 ? (
           <div className="flex h-full items-center justify-center text-xs text-[var(--text-muted)]">
             No notes to visualize yet. Create linked notes using [[Note Name]] syntax.
           </div>
+        ) : useCanvasRenderer ? (
+          <canvas ref={canvasRef} className="h-full w-full" />
         ) : (
           <svg ref={svgRef} className="h-full w-full" />
         )}

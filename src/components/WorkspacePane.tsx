@@ -1,4 +1,4 @@
-import React from "react";
+import React, { Suspense, lazy } from "react";
 import {
   Calendar,
   FileText,
@@ -13,15 +13,28 @@ import {
 } from "lucide-react";
 import { useNexusStore, type PaneId } from "../store/useNexusStore";
 import type { WorkspaceTab } from "../types/nexus";
-import { CalendarView } from "./CalendarView";
-import { CanvasWorkspace } from "./CanvasWorkspace";
-import { DatabaseView } from "./DatabaseView";
-import { GraphView } from "./GraphView";
-import { HelpCenter } from "./HelpCenter";
 import { HomeHub } from "./HomeHub";
 import { MarkdownEditor } from "./MarkdownEditor";
 import { SearchPanel } from "./SearchPanel";
-import { SettingsView } from "./SettingsView";
+
+const CalendarView = lazy(() =>
+  import("./CalendarView").then((m) => ({ default: m.CalendarView }))
+);
+const CanvasWorkspace = lazy(() =>
+  import("./CanvasWorkspace").then((m) => ({ default: m.CanvasWorkspace }))
+);
+const DatabaseView = lazy(() =>
+  import("./DatabaseView").then((m) => ({ default: m.DatabaseView }))
+);
+const GraphView = lazy(() =>
+  import("./GraphView").then((m) => ({ default: m.GraphView }))
+);
+const HelpCenter = lazy(() =>
+  import("./HelpCenter").then((m) => ({ default: m.HelpCenter }))
+);
+const SettingsView = lazy(() =>
+  import("./SettingsView").then((m) => ({ default: m.SettingsView }))
+);
 
 interface WorkspacePaneProps {
   pane: PaneId;
@@ -117,25 +130,33 @@ export const WorkspacePane: React.FC<WorkspacePaneProps> = ({ pane }) => {
 
       {/* Active Tab Content */}
       <div className="flex-1 overflow-hidden bg-[var(--bg-primary)]">
-        {!activeTab || activeTab.kind === "home" ? (
-          <HomeHub />
-        ) : activeTab.kind === "help" ? (
-          <HelpCenter />
-        ) : activeTab.kind === "calendar" ? (
-          <CalendarView />
-        ) : activeTab.kind === "database" ? (
-          <DatabaseView initialFolder={activeTab.path ?? ""} />
-        ) : activeTab.kind === "note" && activeTab.path ? (
-          <MarkdownEditor path={activeTab.path} />
-        ) : activeTab.kind === "canvas" && activeTab.path ? (
-          <CanvasWorkspace path={activeTab.path} />
-        ) : activeTab.kind === "graph" ? (
-          <GraphView />
-        ) : activeTab.kind === "search" ? (
-          <SearchPanel />
-        ) : activeTab.kind === "settings" ? (
-          <SettingsView />
-        ) : null}
+        <Suspense
+          fallback={
+            <div className="flex h-full items-center justify-center text-xs text-[var(--text-muted)]">
+              Loading view...
+            </div>
+          }
+        >
+          {!activeTab || activeTab.kind === "home" ? (
+            <HomeHub />
+          ) : activeTab.kind === "help" ? (
+            <HelpCenter />
+          ) : activeTab.kind === "calendar" ? (
+            <CalendarView />
+          ) : activeTab.kind === "database" ? (
+            <DatabaseView initialFolder={activeTab.path ?? ""} />
+          ) : activeTab.kind === "note" && activeTab.path ? (
+            <MarkdownEditor path={activeTab.path} />
+          ) : activeTab.kind === "canvas" && activeTab.path ? (
+            <CanvasWorkspace path={activeTab.path} />
+          ) : activeTab.kind === "graph" ? (
+            <GraphView />
+          ) : activeTab.kind === "search" ? (
+            <SearchPanel />
+          ) : activeTab.kind === "settings" ? (
+            <SettingsView />
+          ) : null}
+        </Suspense>
       </div>
     </div>
   );

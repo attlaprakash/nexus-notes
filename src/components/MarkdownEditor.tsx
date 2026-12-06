@@ -25,6 +25,7 @@ import {
 } from "@codemirror/autocomplete";
 import { searchKeymap } from "@codemirror/search";
 import {
+  AlertTriangle,
   Bold,
   BookOpen,
   CheckSquare,
@@ -36,6 +37,7 @@ import {
   FileSpreadsheet,
   Heading,
   Highlighter,
+  History,
   Image as ImageIcon,
   ImagePlus,
   Italic,
@@ -56,7 +58,7 @@ import {
 } from "../data/templates";
 import { nexusApi } from "../services/tauriClient";
 import { useNexusStore } from "../store/useNexusStore";
-import type { FileEntry } from "../types/nexus";
+import type { FileEntry, NoteVersionInfo } from "../types/nexus";
 
 const PAGE_ICONS = ["📝", "🌿", "🔥", "💰", "🎂", "📅", "✅", "🚀", "💡", "📚", "📌", "❤️"];
 
@@ -190,6 +192,9 @@ export const MarkdownEditor: React.FC<MarkdownEditorProps> = ({ path }) => {
   const {
     notesByPath,
     draftContentByPath,
+    noteConflicts,
+    resolveNoteConflict,
+    restoreNoteVersion,
     updateDraftContent,
     saveNoteNow,
     savingPaths,
@@ -231,7 +236,10 @@ export const MarkdownEditor: React.FC<MarkdownEditorProps> = ({ path }) => {
   const [iconMenuOpen, setIconMenuOpen] = useState(false);
   const [coverMenuOpen, setCoverMenuOpen] = useState(false);
   const [pageMenuOpen, setPageMenuOpen] = useState(false);
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [versions, setVersions] = useState<NoteVersionInfo[]>([]);
   const [embedContents, setEmbedContents] = useState<Record<string, string>>({});
+  const conflict = noteConflicts[path] ?? null;
 
   const allNotes = useMemo(() => flattenNoteNames(fileTree), [fileTree]);
   const isBookmarked = useMemo(
@@ -972,6 +980,73 @@ export const MarkdownEditor: React.FC<MarkdownEditorProps> = ({ path }) => {
 
           <button
             type="button"
+            title="Version History"
+            onClick={async () => {
+              const next = !historyOpen;
+              setHistoryOpen(next);
+              if (next) {
+                try {
+                  const list = await nexusApi.listNoteVersions(path);
+                  setVersions(list);
+                } catch {
+                  setVersions([]);
+                }
+              }
+            }}
+            className={`rounded p-1.5 transition ${
+              historyOpen
+                ? "bg-[var(--accent)]/20 text-[var(--accent)]"
+                : "text-[var(--text-secondary)] hover:bg-[var(--bg-tertiary)] hover:text-[var(--text-primary)]"
+            }`}
+          >
+            <History className="h-3.5 w-3.5" />
+          </button>
+
+          {historyOpen && (
+            <div className="relative">
+              <div className="absolute right-0 top-8 z-30 w-64 rounded-xl border border-[var(--border-color)] bg-[var(--bg-secondary)] p-2.5 text-xs shadow-xl">
+                <div className="mb-1.5 text-[10px] font-semibold uppercase text-[var(--text-muted)]">
+                  Snapshot History
+                </div>
+                {versions.length === 0 ? (
+                  <p className="py-2 text-[11px] text-[var(--text-muted)]">
+                    No saved snapshots yet. Edits are automatically snapshotted on save.
+                  </p>
+                ) : (
+                  <div className="max-h-56 space-y-1 overflow-y-auto">
+                    {versions.map((v) => (
+                      <div
+                        key={v.id}
+                        className="flex items-center justify-between gap-2 rounded bg-[var(--bg-primary)] px-2 py-1.5"
+                      >
+                        <div className="min-w-0">
+                          <div className="truncate font-medium capitalize text-[var(--text-primary)]">
+                            {v.reason.replace(/-/g, " ")}
+                          </div>
+                          <div className="truncate text-[10px] text-[var(--text-muted)]">
+                            {v.createdAt.replace("T", " ").slice(0, 19)}
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            await restoreNoteVersion(v.id);
+                            setHistoryOpen(false);
+                          }}
+                          className="shrink-0 rounded bg-[var(--accent)]/20 px-2 py-0.5 text-[10px] font-medium text-[var(--accent)] hover:bg-[var(--accent)]/30"
+                        >
+                          Restore
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+
+          <button
+            type="button"
             title="Export Markdown"
             onClick={handleExportMarkdown}
             className="rounded p-1.5 text-[var(--text-secondary)] hover:bg-[var(--bg-tertiary)] hover:text-[var(--text-primary)]"
@@ -1043,6 +1118,33 @@ export const MarkdownEditor: React.FC<MarkdownEditorProps> = ({ path }) => {
           </div>
         </div>
       </div>
+
+      {conflict && (
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#C93B4B]/50 bg-[#C93B4B]/15 px-4 py-2 text-xs">
+          <div className="flex items-center gap-2 text-[var(--text-primary)]">
+            <AlertTriangle className="h-4 w-4 shrink-0 text-[#E04F5F]" />
+            <span>
+              <strong>External Conflict:</strong> {path} was modified on disk outside this editor. Auto-save is paused to prevent silent data loss.
+            </span>
+          </div>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => resolveNoteConflict(path, "reload")}
+              className="rounded-md border border-[var(--border-color)] bg-[var(--bg-primary)] px-2.5 py-1 font-medium hover:border-[var(--accent)]"
+            >
+              Reload Disk Version
+            </button>
+            <button
+              type="button"
+              onClick={() => resolveNoteConflict(path, "overwrite")}
+              className="rounded-md bg-[#C93B4B] px-2.5 py-1 font-medium text-white hover:opacity-90"
+            >
+              Keep My Edits (Overwrite)
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Notion-Style Cover Banner & Page Controls Strip */}
       <div className="relative shrink-0 border-b border-[var(--border-color)]/60">

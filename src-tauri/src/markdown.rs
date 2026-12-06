@@ -1,4 +1,4 @@
-use crate::models::{HeadingInfo, ParsedLink, ParsedMarkdown};
+use crate::models::{HeadingInfo, ParsedLink, ParsedMarkdown, TaskItem};
 use once_cell::sync::Lazy;
 use pulldown_cmark::{html, Options, Parser};
 use regex::Regex;
@@ -21,7 +21,8 @@ static HIGHLIGHT_RE: Lazy<Regex> = Lazy::new(|| {
 });
 
 static SCRIPT_TAG_RE: Lazy<Regex> = Lazy::new(|| {
-    Regex::new(r"(?is)<script[^>]*>.*?</script>|<iframe[^>]*>.*?</iframe>|<object[^>]*>.*?</object>|<embed[^>]*>.*?</embed>|<style[^>]*>.*?</style>").expect("valid script regex")
+    Regex::new(r"(?is)<script[^>]*>.*?</script>|<iframe[^>]*>.*?</iframe>|<object[^>]*>.*?</object>|<embed[^>]*>.*?</embed>|<style[^>]*>.*?</style>|<svg[^>]*>.*?</svg>|<math[^>]*>.*?</math>|<form[^>]*>.*?</form>|<(?:script|iframe|object|embed|svg|math|meta|base|link)[^>]*?/?>")
+        .expect("valid script regex")
 });
 
 static CALLOUT_RE: Lazy<Regex> = Lazy::new(|| {
@@ -30,7 +31,7 @@ static CALLOUT_RE: Lazy<Regex> = Lazy::new(|| {
 });
 
 static JS_URL_RE: Lazy<Regex> = Lazy::new(|| {
-    Regex::new(r"(?i)javascript\s*:").expect("valid js url regex")
+    Regex::new(r"(?i)(?:javascript|vbscript|data\s*:\s*text/html)\s*:").expect("valid js url regex")
 });
 
 pub fn slugify_heading(text: &str) -> String {
@@ -212,6 +213,10 @@ pub fn parse_wikilink_inner(inner: &str) -> (String, Option<String>, Option<Stri
 }
 
 pub fn parse_markdown(raw: &str) -> ParsedMarkdown {
+    parse_markdown_opts(raw, true)
+}
+
+pub fn parse_markdown_opts(raw: &str, render_html: bool) -> ParsedMarkdown {
     let (frontmatter, title_override, body, body_start_line) = split_frontmatter(raw);
 
     let mut headings = Vec::new();
@@ -225,6 +230,9 @@ pub fn parse_markdown(raw: &str) -> ParsedMarkdown {
     }
     let mut block_ids = Vec::new();
     let mut block_set: HashSet<String> = HashSet::new();
+    let mut tasks = Vec::new();
+    let mut excerpt = String::new();
+    let mut task_idx = 0usize;
 
     let mut in_fence = false;
     let mut fence_char = '`';
@@ -251,6 +259,32 @@ pub fn parse_markdown(raw: &str) -> ParsedMarkdown {
 
         if in_fence {
             continue;
+        }
+
+        // Tasks & Excerpt extraction
+        let mut is_task_line = false;
+        for prefix in ["- [ ] ", "- [x] ", "- [X] ", "* [ ] ", "* [x] ", "* [X] "] {
+            if let Some(rest) = trimmed_start.strip_prefix(prefix) {
+                let checked = !trimmed_start.starts_with("- [ ] ") && !trimmed_start.starts_with("* [ ] ");
+                let text = rest.trim().to_string();
+                tasks.push(TaskItem {
+                    line_number: line_num,
+                    text,
+                    checked,
+                    task_index: task_idx,
+                });
+                task_idx += 1;
+                is_task_line = true;
+                break;
+            }
+        }
+        if !is_task_line
+            && excerpt.is_empty()
+            && !trimmed_start.is_empty()
+            && !trimmed_start.starts_with('#')
+            && !trimmed_start.starts_with('>')
+        {
+            excerpt = trimmed_start.chars().take(160).collect();
         }
 
         // Headings (ATX)
@@ -328,7 +362,11 @@ pub fn parse_markdown(raw: &str) -> ParsedMarkdown {
     let word_count = plain_text.split_whitespace().count();
     let char_count = body.chars().count();
     let reading_time_minutes = ((word_count as f64) / 200.0).ceil().max(1.0) as usize;
-    let html_preview = render_markdown_to_html(body);
+    let html_preview = if render_html {
+        render_markdown_to_html(body)
+    } else {
+        String::new()
+    };
 
     ParsedMarkdown {
         title_override,
@@ -339,6 +377,8 @@ pub fn parse_markdown(raw: &str) -> ParsedMarkdown {
         links,
         tags,
         block_ids,
+        tasks,
+        excerpt,
         word_count,
         char_count,
         reading_time_minutes,
@@ -685,11 +725,13 @@ Also check `[[Ignored Link]]` and #knowledge-graph ^para-1
 
     #[test]
     fn renders_callouts_and_sanitizes_scripts() {
-        let md = "> [!danger] Deadline\n> Pay invoice today\n\n<span style=\"color:#2E7D5B\">Forest</span> <script>alert(1)</script>";
+        let md = "> [!danger] Deadline\n> Pay invoice today\n\n<span style=\"color:#2E7D5B\">Forest</span> <script>alert(1)</script><svg onload=alert(2)></svg><img src=\"x\" onerror=\"alert(3)\">";
         let html = render_markdown_to_html(md);
         assert!(html.contains("nexus-callout-danger"));
         assert!(html.contains("Deadline"));
         assert!(html.contains("#2E7D5B"));
         assert!(!html.contains("<script>"));
+        assert!(!html.contains("<svg"));
+        assert!(!html.contains("onerror"));
     }
 }

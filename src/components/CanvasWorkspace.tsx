@@ -155,16 +155,20 @@ const CanvasCardNode: React.FC<NodeProps<Node<CanvasCardData>>> = ({
               placeholder="https://..."
               className="w-full rounded bg-[var(--bg-primary)] px-2 py-1 text-xs outline-none ring-1 ring-[var(--border-color)]"
             />
-            {data.url && (
+            {data.url && /^https?:\/\//i.test(data.url.trim()) ? (
               <a
-                href={data.url}
+                href={data.url.trim()}
                 target="_blank"
-                rel="noreferrer"
+                rel="noopener noreferrer"
                 className="inline-flex items-center gap-1 text-[11px] text-[var(--accent)] hover:underline"
               >
                 <ExternalLink className="h-3 w-3" /> Open {data.url}
               </a>
-            )}
+            ) : data.url ? (
+              <span className="text-[11px] text-amber-400">
+                Only http:// and https:// URLs are allowed
+              </span>
+            ) : null}
           </div>
         )}
       </div>

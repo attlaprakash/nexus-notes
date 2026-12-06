@@ -1,13 +1,14 @@
 use crate::error::NexusResult;
 use crate::models::{
-    BookmarkItem, GraphData, GraphEdge, GraphNode, HeadingInfo, LinkInfo, ParsedMarkdown,
-    TagCount, WorkspaceSettings,
+    BookmarkItem, GraphData, GraphEdge, GraphNode, HeadingInfo, LinkInfo, NoteVersionInfo,
+    ParsedMarkdown, TagCount, TaskItem, WorkspaceSettings,
 };
 use chrono::Utc;
-use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions};
+use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, SqliteSynchronous};
 use sqlx::{Row, SqlitePool};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::Path;
+use tracing::warn;
 use uuid::Uuid;
 
 #[derive(Clone)]
@@ -25,6 +26,10 @@ pub struct NoteMetaRow {
     pub frontmatter_json: String,
     pub headings_json: String,
     pub block_ids_json: String,
+    pub excerpt: String,
+    pub tasks_json: String,
+    pub file_mtime_ns: i64,
+    pub file_size: i64,
     pub word_count: i64,
     pub char_count: i64,
     pub reading_time_minutes: i64,
@@ -32,134 +37,330 @@ pub struct NoteMetaRow {
     pub updated_at: String,
 }
 
+#[derive(Debug, Clone)]
+pub struct NoteFingerprint {
+    pub content_hash: String,
+    pub file_mtime_ns: i64,
+    pub file_size: i64,
+}
+
+#[derive(Debug, Clone)]
+pub struct UpsertNoteItem {
+    pub path: String,
+    pub title: String,
+    pub folder: String,
+    pub content_hash: String,
+    pub parsed: ParsedMarkdown,
+    pub file_mtime_ns: i64,
+    pub file_size: i64,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
 impl NexusDb {
     pub async fn connect(db_path: &Path) -> NexusResult<Self> {
+        let (db, _) = Self::connect_with_recovery(db_path, false).await?;
+        Ok(db)
+    }
+
+    pub async fn connect_with_recovery(
+        db_path: &Path,
+        low_resource: bool,
+    ) -> NexusResult<(Self, bool)> {
         if let Some(parent) = db_path.parent() {
             std::fs::create_dir_all(parent)?;
         }
+
+        let mut header_corrupt = false;
+        if db_path.exists() {
+            if let Ok(meta) = std::fs::metadata(db_path) {
+                if meta.len() > 0 {
+                    use std::io::Read;
+                    let mut buf = [0u8; 16];
+                    let valid_header = std::fs::File::open(db_path)
+                        .and_then(|mut f| f.read_exact(&mut buf))
+                        .map(|_| &buf == b"SQLite format 3\0")
+                        .unwrap_or(false);
+                    if !valid_header {
+                        header_corrupt = true;
+                        warn!(
+                            "Invalid SQLite header on {}; quarantining and rebuilding from Markdown",
+                            db_path.display()
+                        );
+                    }
+                }
+            }
+        }
+
+        if !header_corrupt {
+            match Self::try_open_and_migrate(db_path, low_resource).await {
+                Ok(db) => {
+                    // Verify database integrity via SQLite quick_check
+                    let ok = sqlx::query_scalar::<_, String>("PRAGMA quick_check(1)")
+                        .fetch_one(&db.pool)
+                        .await
+                        .map(|s| s.eq_ignore_ascii_case("ok"))
+                        .unwrap_or(false);
+                    if ok {
+                        return Ok((db, false));
+                    }
+                    db.pool.close().await;
+                    warn!("SQLite quick_check failed on {}; recreating from Markdown", db_path.display());
+                }
+                Err(e) => {
+                    warn!(
+                        "SQLite open/migrate failed on {} ({e}); recovering database",
+                        db_path.display()
+                    );
+                }
+            }
+        }
+
+        // Quarantine corrupt DB & WAL/SHM files and rebuild cleanly
+        let stamp = Utc::now().format("%Y%m%d%H%M%S");
+        for suffix in ["", "-wal", "-shm"] {
+            let src = Path::new(&format!("{}{}", db_path.display(), suffix)).to_path_buf();
+            if src.exists() {
+                let dst = Path::new(&format!("{}.corrupt.{}{}", db_path.display(), stamp, suffix))
+                    .to_path_buf();
+                if let Err(e) = std::fs::rename(&src, &dst) {
+                    warn!("Quarantine rename failed on {} ({e}); copying instead", src.display());
+                    let _ = std::fs::copy(&src, &dst);
+                    let _ = std::fs::remove_file(&src);
+                }
+            }
+        }
+
+        let db = Self::try_open_and_migrate(db_path, low_resource).await?;
+        Ok((db, true))
+    }
+
+    async fn try_open_and_migrate(db_path: &Path, low_resource: bool) -> NexusResult<Self> {
+        let cache_pragma = if low_resource { "-4000" } else { "-16000" };
         let opts = SqliteConnectOptions::new()
             .filename(db_path)
             .create_if_missing(true)
             .journal_mode(SqliteJournalMode::Wal)
-            .foreign_keys(true);
+            .synchronous(SqliteSynchronous::Normal)
+            .foreign_keys(true)
+            .pragma("temp_store", "MEMORY")
+            .pragma("cache_size", cache_pragma);
 
+        let max_conns = if low_resource { 4 } else { 8 };
         let pool = SqlitePoolOptions::new()
-            .max_connections(8)
+            .max_connections(max_conns)
             .connect_with(opts)
             .await?;
 
-        sqlx::migrate!("./migrations").run(&pool).await?;
+        if let Err(e) = sqlx::migrate!("./migrations").run(&pool).await {
+            pool.close().await;
+            return Err(e.into());
+        }
         Ok(Self { pool })
+    }
+
+    pub async fn close(&self) {
+        self.pool.close().await;
     }
 
     pub fn pool(&self) -> &SqlitePool {
         &self.pool
     }
 
-    pub async fn upsert_note(
-        &self,
-        path: &str,
-        title: &str,
-        folder: &str,
-        content_hash: &str,
-        parsed: &ParsedMarkdown,
-        created_at: &str,
-        updated_at: &str,
-    ) -> NexusResult<String> {
-        let mut tx = self.pool.begin().await?;
-
-        let existing_id: Option<(String,)> =
-            sqlx::query_as("SELECT id FROM notes WHERE path = ?")
-                .bind(path)
-                .fetch_optional(&mut *tx)
-                .await?;
-
-        let id = existing_id
-            .map(|r| r.0)
-            .unwrap_or_else(|| Uuid::new_v4().to_string());
-
-        let fm_json = serde_json::to_string(&parsed.frontmatter)?;
-        let headings_json = serde_json::to_string(&parsed.headings)?;
-        let block_ids_json = serde_json::to_string(&parsed.block_ids)?;
-
-        sqlx::query(
-            r#"
-            INSERT INTO notes (
-                id, path, title, folder, content_hash, frontmatter_json,
-                headings_json, block_ids_json, word_count, char_count,
-                reading_time_minutes, created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            ON CONFLICT(path) DO UPDATE SET
-                title = excluded.title,
-                folder = excluded.folder,
-                content_hash = excluded.content_hash,
-                frontmatter_json = excluded.frontmatter_json,
-                headings_json = excluded.headings_json,
-                block_ids_json = excluded.block_ids_json,
-                word_count = excluded.word_count,
-                char_count = excluded.char_count,
-                reading_time_minutes = excluded.reading_time_minutes,
-                updated_at = excluded.updated_at
-            "#,
-        )
-        .bind(&id)
-        .bind(path)
-        .bind(title)
-        .bind(folder)
-        .bind(content_hash)
-        .bind(&fm_json)
-        .bind(&headings_json)
-        .bind(&block_ids_json)
-        .bind(parsed.word_count as i64)
-        .bind(parsed.char_count as i64)
-        .bind(parsed.reading_time_minutes as i64)
-        .bind(created_at)
-        .bind(updated_at)
-        .execute(&mut *tx)
-        .await?;
-
-        sqlx::query("DELETE FROM links WHERE source_path = ?")
-            .bind(path)
-            .execute(&mut *tx)
+    pub async fn list_note_fingerprints(&self) -> NexusResult<HashMap<String, NoteFingerprint>> {
+        let rows = sqlx::query("SELECT path, content_hash, file_mtime_ns, file_size FROM notes")
+            .fetch_all(&self.pool)
             .await?;
+        let mut map = HashMap::with_capacity(rows.len());
+        for r in rows {
+            let path: String = r.get("path");
+            map.insert(
+                path,
+                NoteFingerprint {
+                    content_hash: r.get("content_hash"),
+                    file_mtime_ns: r.get("file_mtime_ns"),
+                    file_size: r.get("file_size"),
+                },
+            );
+        }
+        Ok(map)
+    }
 
-        for link in &parsed.links {
-            sqlx::query(
-                r#"
-                INSERT INTO links (
-                    source_path, target_raw, target_note, resolved_path,
-                    alias, heading, block_ref, is_embed, line_number, context_snippet
-                ) VALUES (?, ?, ?, NULL, ?, ?, ?, ?, ?, ?)
-                "#,
-            )
-            .bind(path)
-            .bind(&link.target_raw)
-            .bind(&link.target_note)
-            .bind(&link.alias)
-            .bind(&link.heading)
-            .bind(&link.block_ref)
-            .bind(if link.is_embed { 1i64 } else { 0i64 })
-            .bind(link.line_number as i64)
-            .bind(&link.context_snippet)
-            .execute(&mut *tx)
-            .await?;
+    pub async fn upsert_note(&self, item: &UpsertNoteItem) -> NexusResult<String> {
+        let ids = self.upsert_notes_batch(std::slice::from_ref(item)).await?;
+        Ok(ids.into_iter().next().unwrap_or_else(|| Uuid::new_v4().to_string()))
+    }
+
+    pub async fn upsert_notes_batch(&self, items: &[UpsertNoteItem]) -> NexusResult<Vec<String>> {
+        if items.is_empty() {
+            return Ok(Vec::new());
         }
 
-        sqlx::query("DELETE FROM tags WHERE note_path = ?")
-            .bind(path)
+        // Load existing note IDs + titles once so links can resolve inline without N+1 SELECTs
+        let note_rows = sqlx::query("SELECT id, path, title FROM notes")
+            .fetch_all(&self.pool)
+            .await?;
+
+        let mut existing_ids: HashMap<String, String> = HashMap::with_capacity(note_rows.len());
+        let mut exact_no_ext: HashMap<String, String> =
+            HashMap::with_capacity(note_rows.len() + items.len());
+        let mut by_stem: HashMap<String, Vec<String>> =
+            HashMap::with_capacity(note_rows.len() + items.len());
+        let mut by_title: HashMap<String, Vec<String>> =
+            HashMap::with_capacity(note_rows.len() + items.len());
+
+        for r in &note_rows {
+            let id: String = r.get("id");
+            let path: String = r.get("path");
+            let title: String = r.get("title");
+            existing_ids.insert(path.clone(), id);
+            register_resolution_target(&path, &title, &mut exact_no_ext, &mut by_stem, &mut by_title);
+        }
+        for item in items {
+            if !existing_ids.contains_key(&item.path) {
+                register_resolution_target(
+                    &item.path,
+                    &item.title,
+                    &mut exact_no_ext,
+                    &mut by_stem,
+                    &mut by_title,
+                );
+            }
+        }
+
+        let mut tx = self.pool.begin().await?;
+        let mut out_ids = Vec::with_capacity(items.len());
+        let mut all_links: Vec<(&str, &crate::models::ParsedLink, Option<String>)> = Vec::new();
+        let mut all_tags: Vec<(&str, &str)> = Vec::new();
+
+        for item in items {
+            let id = existing_ids
+                .get(&item.path)
+                .cloned()
+                .unwrap_or_else(|| Uuid::new_v4().to_string());
+
+            let fm_json = serde_json::to_string(&item.parsed.frontmatter)?;
+            let headings_json = serde_json::to_string(&item.parsed.headings)?;
+            let block_ids_json = serde_json::to_string(&item.parsed.block_ids)?;
+            let tasks_json = serde_json::to_string(&item.parsed.tasks)?;
+
+            sqlx::query(
+                r#"
+                INSERT INTO notes (
+                    id, path, title, folder, content_hash, frontmatter_json,
+                    headings_json, block_ids_json, excerpt, tasks_json,
+                    file_mtime_ns, file_size, word_count, char_count,
+                    reading_time_minutes, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(path) DO UPDATE SET
+                    title = excluded.title,
+                    folder = excluded.folder,
+                    content_hash = excluded.content_hash,
+                    frontmatter_json = excluded.frontmatter_json,
+                    headings_json = excluded.headings_json,
+                    block_ids_json = excluded.block_ids_json,
+                    excerpt = excluded.excerpt,
+                    tasks_json = excluded.tasks_json,
+                    file_mtime_ns = excluded.file_mtime_ns,
+                    file_size = excluded.file_size,
+                    word_count = excluded.word_count,
+                    char_count = excluded.char_count,
+                    reading_time_minutes = excluded.reading_time_minutes,
+                    updated_at = excluded.updated_at
+                "#,
+            )
+            .bind(&id)
+            .bind(&item.path)
+            .bind(&item.title)
+            .bind(&item.folder)
+            .bind(&item.content_hash)
+            .bind(&fm_json)
+            .bind(&headings_json)
+            .bind(&block_ids_json)
+            .bind(&item.parsed.excerpt)
+            .bind(&tasks_json)
+            .bind(item.file_mtime_ns)
+            .bind(item.file_size)
+            .bind(item.parsed.word_count as i64)
+            .bind(item.parsed.char_count as i64)
+            .bind(item.parsed.reading_time_minutes as i64)
+            .bind(&item.created_at)
+            .bind(&item.updated_at)
             .execute(&mut *tx)
             .await?;
 
-        for tag in &parsed.tags {
-            sqlx::query("INSERT INTO tags (note_path, tag) VALUES (?, ?)")
-                .bind(path)
-                .bind(tag)
-                .execute(&mut *tx)
-                .await?;
+            for link in &item.parsed.links {
+                let resolved = compute_resolved_target(
+                    &item.path,
+                    &link.target_note,
+                    &exact_no_ext,
+                    &by_stem,
+                    &by_title,
+                );
+                all_links.push((&item.path, link, resolved));
+            }
+            for tag in &item.parsed.tags {
+                all_tags.push((&item.path, tag));
+            }
+
+            out_ids.push(id);
+        }
+
+        // Batch-clear previous links & tags for all paths in this batch
+        for path_chunk in items.chunks(400) {
+            let placeholders = vec!["?"; path_chunk.len()].join(",");
+            let del_links_sql = format!("DELETE FROM links WHERE source_path IN ({placeholders})");
+            let mut q_links = sqlx::query(&del_links_sql);
+            for it in path_chunk {
+                q_links = q_links.bind(&it.path);
+            }
+            q_links.execute(&mut *tx).await?;
+
+            let del_tags_sql = format!("DELETE FROM tags WHERE note_path IN ({placeholders})");
+            let mut q_tags = sqlx::query(&del_tags_sql);
+            for it in path_chunk {
+                q_tags = q_tags.bind(&it.path);
+            }
+            q_tags.execute(&mut *tx).await?;
+        }
+
+        // Multi-row INSERT for links (80 rows * 10 cols = 800 bind vars < SQLite 999 max)
+        for link_chunk in all_links.chunks(80) {
+            let row_ph = "(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
+            let values_ph = vec![row_ph; link_chunk.len()].join(", ");
+            let sql = format!(
+                "INSERT INTO links (source_path, target_raw, target_note, resolved_path, alias, heading, block_ref, is_embed, line_number, context_snippet) VALUES {values_ph}"
+            );
+            let mut q = sqlx::query(&sql);
+            for (source_path, link, resolved) in link_chunk {
+                q = q
+                    .bind(*source_path)
+                    .bind(&link.target_raw)
+                    .bind(&link.target_note)
+                    .bind(resolved)
+                    .bind(&link.alias)
+                    .bind(&link.heading)
+                    .bind(&link.block_ref)
+                    .bind(if link.is_embed { 1i64 } else { 0i64 })
+                    .bind(link.line_number as i64)
+                    .bind(&link.context_snippet);
+            }
+            q.execute(&mut *tx).await?;
+        }
+
+        // Multi-row INSERT for tags (400 rows * 2 cols = 800 bind vars)
+        for tag_chunk in all_tags.chunks(400) {
+            let values_ph = vec!["(?, ?)"; tag_chunk.len()].join(", ");
+            let sql = format!("INSERT INTO tags (note_path, tag) VALUES {values_ph}");
+            let mut q = sqlx::query(&sql);
+            for (note_path, tag) in tag_chunk {
+                q = q.bind(*note_path).bind(*tag);
+            }
+            q.execute(&mut *tx).await?;
         }
 
         tx.commit().await?;
-        Ok(id)
+        Ok(out_ids)
     }
 
     pub async fn delete_note(&self, path: &str) -> NexusResult<()> {
@@ -176,85 +377,179 @@ impl NexusDb {
         Ok(())
     }
 
-    pub async fn delete_all_notes_not_in(&self, live_paths: &HashSet<String>) -> NexusResult<()> {
+    pub async fn delete_notes_not_in(&self, live_paths: &HashSet<String>) -> NexusResult<usize> {
         let rows = sqlx::query("SELECT path FROM notes")
             .fetch_all(&self.pool)
             .await?;
+        let mut removed = Vec::new();
         for row in rows {
             let path: String = row.get("path");
             if !live_paths.contains(&path) {
-                self.delete_note(&path).await?;
+                removed.push(path);
             }
         }
-        Ok(())
+        if removed.is_empty() {
+            return Ok(0);
+        }
+        let mut tx = self.pool.begin().await?;
+        for path in &removed {
+            sqlx::query("DELETE FROM notes WHERE path = ?")
+                .bind(path)
+                .execute(&mut *tx)
+                .await?;
+            sqlx::query("UPDATE links SET resolved_path = NULL WHERE resolved_path = ?")
+                .bind(path)
+                .execute(&mut *tx)
+                .await?;
+        }
+        tx.commit().await?;
+        Ok(removed.len())
     }
 
-    /// Re-resolve every link's `resolved_path` against all known notes in the database.
+    /// Re-resolve links whose resolved_path changed, skipping unchanged rows.
     pub async fn resolve_all_links(&self) -> NexusResult<()> {
         let note_rows = sqlx::query("SELECT path, title FROM notes")
             .fetch_all(&self.pool)
             .await?;
 
-        let mut exact_no_ext: HashMap<String, String> = HashMap::new();
-        let mut by_stem: HashMap<String, Vec<String>> = HashMap::new();
-        let mut by_title: HashMap<String, Vec<String>> = HashMap::new();
+        let (exact_no_ext, by_stem, by_title) = build_resolution_maps(&note_rows);
 
-        for row in &note_rows {
-            let path: String = row.get("path");
-            let title: String = row.get("title");
-            let no_ext = path.strip_suffix(".md").unwrap_or(&path).to_lowercase();
-            let stem = no_ext.rsplit('/').next().unwrap_or(&no_ext).to_string();
+        let link_rows =
+            sqlx::query("SELECT id, source_path, target_note, resolved_path FROM links")
+                .fetch_all(&self.pool)
+                .await?;
 
-            exact_no_ext.insert(no_ext, path.clone());
-            by_stem.entry(stem).or_default().push(path.clone());
-            by_title
-                .entry(title.to_lowercase())
-                .or_default()
-                .push(path.clone());
-        }
-
-        let link_rows = sqlx::query("SELECT id, source_path, target_note FROM links")
-            .fetch_all(&self.pool)
-            .await?;
-
-        let mut tx = self.pool.begin().await?;
+        let mut updates: Vec<(i64, Option<String>)> = Vec::new();
         for row in link_rows {
             let id: i64 = row.get("id");
             let source_path: String = row.get("source_path");
             let target_note: String = row.get("target_note");
+            let current_resolved: Option<String> = row.get("resolved_path");
 
-            let resolved = if target_note.is_empty() {
-                Some(source_path.clone())
-            } else {
+            let new_resolved =
+                compute_resolved_target(&source_path, &target_note, &exact_no_ext, &by_stem, &by_title);
+
+            if new_resolved != current_resolved {
+                updates.push((id, new_resolved));
+            }
+        }
+
+        if updates.is_empty() {
+            return Ok(());
+        }
+
+        let mut null_ids: Vec<i64> = Vec::new();
+        let mut by_target: HashMap<String, Vec<i64>> = HashMap::new();
+        for (id, resolved) in updates {
+            match resolved {
+                Some(t) => by_target.entry(t).or_default().push(id),
+                None => null_ids.push(id),
+            }
+        }
+
+        let mut tx = self.pool.begin().await?;
+        for chunk in null_ids.chunks(500) {
+            let ph = vec!["?"; chunk.len()].join(",");
+            let sql = format!("UPDATE links SET resolved_path = NULL WHERE id IN ({ph})");
+            let mut q = sqlx::query(&sql);
+            for id in chunk {
+                q = q.bind(*id);
+            }
+            q.execute(&mut *tx).await?;
+        }
+        for (target, ids) in by_target {
+            for chunk in ids.chunks(500) {
+                let ph = vec!["?"; chunk.len()].join(",");
+                let sql = format!("UPDATE links SET resolved_path = ? WHERE id IN ({ph})");
+                let mut q = sqlx::query(&sql).bind(&target);
+                for id in chunk {
+                    q = q.bind(*id);
+                }
+                q.execute(&mut *tx).await?;
+            }
+        }
+        tx.commit().await?;
+        Ok(())
+    }
+
+    /// Fast incremental link resolution for a single saved note: resolves its outgoing links
+    /// plus any previously unresolved links targeting this note.
+    pub async fn resolve_links_for_note(&self, note_path: &str, note_title: &str) -> NexusResult<()> {
+        let note_rows = sqlx::query("SELECT path, title FROM notes")
+            .fetch_all(&self.pool)
+            .await?;
+        let (exact_no_ext, by_stem, by_title) = build_resolution_maps(&note_rows);
+
+        let no_ext = note_path.strip_suffix(".md").unwrap_or(note_path).to_lowercase();
+        let stem = no_ext.rsplit('/').next().unwrap_or(&no_ext).to_string();
+        let title_lower = note_title.to_lowercase();
+
+        let link_rows = sqlx::query(
+            "SELECT id, source_path, target_note, resolved_path FROM links WHERE source_path = ? OR resolved_path IS NULL",
+        )
+        .bind(note_path)
+        .fetch_all(&self.pool)
+        .await?;
+
+        let mut updates: Vec<(i64, Option<String>)> = Vec::new();
+        for row in link_rows {
+            let id: i64 = row.get("id");
+            let source_path: String = row.get("source_path");
+            let target_note: String = row.get("target_note");
+            let current_resolved: Option<String> = row.get("resolved_path");
+
+            if source_path != note_path {
                 let clean = target_note
                     .trim()
                     .replace('\\', "/")
                     .strip_suffix(".md")
                     .unwrap_or(target_note.trim())
                     .to_lowercase();
-
-                if let Some(p) = exact_no_ext.get(&clean) {
-                    Some(p.clone())
-                } else if let Some(candidates) = by_stem.get(&clean) {
-                    candidates
-                        .iter()
-                        .min_by_key(|p| p.len())
-                        .cloned()
-                } else if let Some(candidates) = by_title.get(&clean) {
-                    candidates
-                        .iter()
-                        .min_by_key(|p| p.len())
-                        .cloned()
-                } else {
-                    None
+                if clean != no_ext && clean != stem && clean != title_lower {
+                    continue;
                 }
-            };
+            }
 
-            sqlx::query("UPDATE links SET resolved_path = ? WHERE id = ?")
-                .bind(resolved)
-                .bind(id)
-                .execute(&mut *tx)
-                .await?;
+            let new_resolved =
+                compute_resolved_target(&source_path, &target_note, &exact_no_ext, &by_stem, &by_title);
+            if new_resolved != current_resolved {
+                updates.push((id, new_resolved));
+            }
+        }
+
+        if updates.is_empty() {
+            return Ok(());
+        }
+
+        let mut null_ids: Vec<i64> = Vec::new();
+        let mut by_target: HashMap<String, Vec<i64>> = HashMap::new();
+        for (id, resolved) in updates {
+            match resolved {
+                Some(t) => by_target.entry(t).or_default().push(id),
+                None => null_ids.push(id),
+            }
+        }
+
+        let mut tx = self.pool.begin().await?;
+        for chunk in null_ids.chunks(500) {
+            let ph = vec!["?"; chunk.len()].join(",");
+            let sql = format!("UPDATE links SET resolved_path = NULL WHERE id IN ({ph})");
+            let mut q = sqlx::query(&sql);
+            for id in chunk {
+                q = q.bind(*id);
+            }
+            q.execute(&mut *tx).await?;
+        }
+        for (target, ids) in by_target {
+            for chunk in ids.chunks(500) {
+                let ph = vec!["?"; chunk.len()].join(",");
+                let sql = format!("UPDATE links SET resolved_path = ? WHERE id IN ({ph})");
+                let mut q = sqlx::query(&sql).bind(&target);
+                for id in chunk {
+                    q = q.bind(*id);
+                }
+                q.execute(&mut *tx).await?;
+            }
         }
         tx.commit().await?;
         Ok(())
@@ -262,54 +557,36 @@ impl NexusDb {
 
     pub async fn get_note_meta(&self, path: &str) -> NexusResult<Option<NoteMetaRow>> {
         let row = sqlx::query(
-            "SELECT id, path, title, folder, content_hash, frontmatter_json, headings_json, block_ids_json, word_count, char_count, reading_time_minutes, created_at, updated_at FROM notes WHERE path = ?",
+            "SELECT id, path, title, folder, content_hash, frontmatter_json, headings_json, block_ids_json, excerpt, tasks_json, file_mtime_ns, file_size, word_count, char_count, reading_time_minutes, created_at, updated_at FROM notes WHERE path = ?",
         )
         .bind(path)
         .fetch_optional(&self.pool)
         .await?;
 
-        Ok(row.map(|r| NoteMetaRow {
-            id: r.get("id"),
-            path: r.get("path"),
-            title: r.get("title"),
-            folder: r.get("folder"),
-            content_hash: r.get("content_hash"),
-            frontmatter_json: r.get("frontmatter_json"),
-            headings_json: r.get("headings_json"),
-            block_ids_json: r.get("block_ids_json"),
-            word_count: r.get("word_count"),
-            char_count: r.get("char_count"),
-            reading_time_minutes: r.get("reading_time_minutes"),
-            created_at: r.get("created_at"),
-            updated_at: r.get("updated_at"),
-        }))
+        Ok(row.map(row_to_note_meta))
     }
 
     pub async fn list_all_notes_meta(&self) -> NexusResult<Vec<NoteMetaRow>> {
         let rows = sqlx::query(
-            "SELECT id, path, title, folder, content_hash, frontmatter_json, headings_json, block_ids_json, word_count, char_count, reading_time_minutes, created_at, updated_at FROM notes ORDER BY path ASC",
+            "SELECT id, path, title, folder, content_hash, frontmatter_json, headings_json, block_ids_json, excerpt, tasks_json, file_mtime_ns, file_size, word_count, char_count, reading_time_minutes, created_at, updated_at FROM notes ORDER BY path ASC",
         )
         .fetch_all(&self.pool)
         .await?;
 
-        Ok(rows
-            .into_iter()
-            .map(|r| NoteMetaRow {
-                id: r.get("id"),
-                path: r.get("path"),
-                title: r.get("title"),
-                folder: r.get("folder"),
-                content_hash: r.get("content_hash"),
-                frontmatter_json: r.get("frontmatter_json"),
-                headings_json: r.get("headings_json"),
-                block_ids_json: r.get("block_ids_json"),
-                word_count: r.get("word_count"),
-                char_count: r.get("char_count"),
-                reading_time_minutes: r.get("reading_time_minutes"),
-                created_at: r.get("created_at"),
-                updated_at: r.get("updated_at"),
-            })
-            .collect())
+        Ok(rows.into_iter().map(row_to_note_meta).collect())
+    }
+
+    pub async fn list_all_tags_map(&self) -> NexusResult<HashMap<String, Vec<String>>> {
+        let rows = sqlx::query("SELECT note_path, tag FROM tags ORDER BY tag ASC")
+            .fetch_all(&self.pool)
+            .await?;
+        let mut map: HashMap<String, Vec<String>> = HashMap::new();
+        for r in rows {
+            let np: String = r.get("note_path");
+            let tg: String = r.get("tag");
+            map.entry(np).or_default().push(tg);
+        }
+        Ok(map)
     }
 
     pub async fn get_outgoing_links(&self, path: &str) -> NexusResult<Vec<LinkInfo>> {
@@ -366,11 +643,94 @@ impl NexusDb {
     }
 
     pub async fn get_notes_by_tag(&self, tag: &str) -> NexusResult<Vec<String>> {
-        let rows = sqlx::query("SELECT DISTINCT note_path FROM tags WHERE tag = ? ORDER BY note_path ASC")
-            .bind(tag)
-            .fetch_all(&self.pool)
-            .await?;
+        let rows =
+            sqlx::query("SELECT DISTINCT note_path FROM tags WHERE tag = ? ORDER BY note_path ASC")
+                .bind(tag)
+                .fetch_all(&self.pool)
+                .await?;
         Ok(rows.into_iter().map(|r| r.get("note_path")).collect())
+    }
+
+    /// Record a version snapshot in SQLite, pruning beyond the 20 most recent versions per note.
+    pub async fn record_note_version(
+        &self,
+        note_path: &str,
+        content_hash: &str,
+        content: &str,
+        reason: &str,
+    ) -> NexusResult<()> {
+        let latest: Option<(String, String)> = sqlx::query_as(
+            "SELECT content_hash, created_at FROM note_versions WHERE note_path = ? ORDER BY created_at DESC LIMIT 1",
+        )
+        .bind(note_path)
+        .fetch_optional(&self.pool)
+        .await?;
+
+        if let Some((last_hash, last_ts)) = latest {
+            if last_hash == content_hash {
+                return Ok(());
+            }
+            if reason == "auto-save" {
+                if let Ok(dt) = chrono::DateTime::parse_from_rfc3339(&last_ts) {
+                    if Utc::now().signed_duration_since(dt.with_timezone(&Utc)).num_seconds() < 60 {
+                        return Ok(());
+                    }
+                }
+            }
+        }
+
+        let id = Uuid::new_v4().to_string();
+        let created_at = Utc::now().to_rfc3339();
+        sqlx::query(
+            "INSERT INTO note_versions (id, note_path, content_hash, content, reason, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+        )
+        .bind(id)
+        .bind(note_path)
+        .bind(content_hash)
+        .bind(content)
+        .bind(reason)
+        .bind(created_at)
+        .execute(&self.pool)
+        .await?;
+
+        sqlx::query(
+            "DELETE FROM note_versions WHERE note_path = ? AND id NOT IN (SELECT id FROM note_versions WHERE note_path = ? ORDER BY created_at DESC LIMIT 20)",
+        )
+        .bind(note_path)
+        .bind(note_path)
+        .execute(&self.pool)
+        .await?;
+
+        Ok(())
+    }
+
+    pub async fn list_note_versions(&self, note_path: &str) -> NexusResult<Vec<NoteVersionInfo>> {
+        let rows = sqlx::query(
+            "SELECT id, note_path, content_hash, reason, created_at FROM note_versions WHERE note_path = ? ORDER BY created_at DESC LIMIT 20",
+        )
+        .bind(note_path)
+        .fetch_all(&self.pool)
+        .await?;
+
+        Ok(rows
+            .into_iter()
+            .map(|r| NoteVersionInfo {
+                id: r.get("id"),
+                note_path: r.get("note_path"),
+                content_hash: r.get("content_hash"),
+                reason: r.get("reason"),
+                created_at: r.get("created_at"),
+            })
+            .collect())
+    }
+
+    pub async fn get_note_version_content(&self, version_id: &str) -> NexusResult<Option<(String, String)>> {
+        let row: Option<(String, String)> =
+            sqlx::query_as("SELECT note_path, content FROM note_versions WHERE id = ?")
+                .bind(version_id)
+                .fetch_optional(&self.pool)
+                .await?;
+        Ok(row)
     }
 
     pub async fn get_graph_data(
@@ -383,15 +743,7 @@ impl NexusDb {
         folder_filter: Option<&str>,
     ) -> NexusResult<GraphData> {
         let notes = self.list_all_notes_meta().await?;
-        let tag_rows = sqlx::query("SELECT note_path, tag FROM tags")
-            .fetch_all(&self.pool)
-            .await?;
-        let mut tags_map: HashMap<String, Vec<String>> = HashMap::new();
-        for r in tag_rows {
-            let np: String = r.get("note_path");
-            let tg: String = r.get("tag");
-            tags_map.entry(np).or_default().push(tg);
-        }
+        let tags_map = self.list_all_tags_map().await?;
 
         let link_rows = sqlx::query(
             "SELECT source_path, target_note, resolved_path, is_embed FROM links",
@@ -437,7 +789,6 @@ impl NexusDb {
             }
         }
 
-        // Determine allowed node IDs if local graph is requested
         let local_allowed: Option<HashSet<String>> = local_root.map(|root| {
             let mut visited = HashSet::new();
             let mut queue = VecDeque::new();
@@ -521,7 +872,6 @@ impl NexusDb {
             }
         }
 
-        // Deduplicate edges between kept nodes
         let mut seen_edges = HashSet::new();
         let edges = all_edges
             .into_iter()
@@ -666,6 +1016,97 @@ impl NexusDb {
 
     pub fn parse_headings_json(raw: &str) -> Vec<HeadingInfo> {
         serde_json::from_str(raw).unwrap_or_default()
+    }
+
+    pub fn parse_tasks_json(raw: &str) -> Vec<TaskItem> {
+        serde_json::from_str(raw).unwrap_or_default()
+    }
+}
+
+type ResolutionMaps = (
+    HashMap<String, String>,
+    HashMap<String, Vec<String>>,
+    HashMap<String, Vec<String>>,
+);
+
+fn register_resolution_target(
+    path: &str,
+    title: &str,
+    exact_no_ext: &mut HashMap<String, String>,
+    by_stem: &mut HashMap<String, Vec<String>>,
+    by_title: &mut HashMap<String, Vec<String>>,
+) {
+    let no_ext = path.strip_suffix(".md").unwrap_or(path).to_lowercase();
+    let stem = no_ext.rsplit('/').next().unwrap_or(&no_ext).to_string();
+
+    exact_no_ext.insert(no_ext, path.to_string());
+    by_stem.entry(stem).or_default().push(path.to_string());
+    by_title
+        .entry(title.to_lowercase())
+        .or_default()
+        .push(path.to_string());
+}
+
+fn build_resolution_maps(note_rows: &[sqlx::sqlite::SqliteRow]) -> ResolutionMaps {
+    let mut exact_no_ext: HashMap<String, String> = HashMap::with_capacity(note_rows.len());
+    let mut by_stem: HashMap<String, Vec<String>> = HashMap::with_capacity(note_rows.len());
+    let mut by_title: HashMap<String, Vec<String>> = HashMap::with_capacity(note_rows.len());
+
+    for row in note_rows {
+        let path: String = row.get("path");
+        let title: String = row.get("title");
+        register_resolution_target(&path, &title, &mut exact_no_ext, &mut by_stem, &mut by_title);
+    }
+    (exact_no_ext, by_stem, by_title)
+}
+
+fn compute_resolved_target(
+    source_path: &str,
+    target_note: &str,
+    exact_no_ext: &HashMap<String, String>,
+    by_stem: &HashMap<String, Vec<String>>,
+    by_title: &HashMap<String, Vec<String>>,
+) -> Option<String> {
+    if target_note.is_empty() {
+        return Some(source_path.to_string());
+    }
+    let clean = target_note
+        .trim()
+        .replace('\\', "/")
+        .strip_suffix(".md")
+        .unwrap_or(target_note.trim())
+        .to_lowercase();
+
+    if let Some(p) = exact_no_ext.get(&clean) {
+        Some(p.clone())
+    } else if let Some(candidates) = by_stem.get(&clean) {
+        candidates.iter().min_by_key(|p| p.len()).cloned()
+    } else if let Some(candidates) = by_title.get(&clean) {
+        candidates.iter().min_by_key(|p| p.len()).cloned()
+    } else {
+        None
+    }
+}
+
+fn row_to_note_meta(r: sqlx::sqlite::SqliteRow) -> NoteMetaRow {
+    NoteMetaRow {
+        id: r.get("id"),
+        path: r.get("path"),
+        title: r.get("title"),
+        folder: r.get("folder"),
+        content_hash: r.get("content_hash"),
+        frontmatter_json: r.get("frontmatter_json"),
+        headings_json: r.get("headings_json"),
+        block_ids_json: r.get("block_ids_json"),
+        excerpt: r.get("excerpt"),
+        tasks_json: r.get("tasks_json"),
+        file_mtime_ns: r.get("file_mtime_ns"),
+        file_size: r.get("file_size"),
+        word_count: r.get("word_count"),
+        char_count: r.get("char_count"),
+        reading_time_minutes: r.get("reading_time_minutes"),
+        created_at: r.get("created_at"),
+        updated_at: r.get("updated_at"),
     }
 }
 

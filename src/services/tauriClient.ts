@@ -8,9 +8,11 @@ import type {
   GraphData,
   IntegrityReport,
   NoteDocument,
+  NoteVersionInfo,
   RenameResult,
   SearchHit,
   SearchQuery,
+  SystemProfile,
   TagCount,
   VaultInitResult,
   VaultStats,
@@ -37,6 +39,31 @@ export const nexusApi = {
 
   saveNote: (path: string, content: string) =>
     invoke<NoteDocument>("save_note", { path, content }),
+
+  saveNoteChecked: (
+    path: string,
+    content: string,
+    expectedHash?: string | null,
+    force?: boolean
+  ) =>
+    invoke<NoteDocument>("save_note_checked", {
+      path,
+      content,
+      expectedHash: expectedHash ?? null,
+      force: force ?? false,
+    }),
+
+  listNoteVersions: (path: string) =>
+    invoke<NoteVersionInfo[]>("list_note_versions", { path }),
+
+  restoreNoteVersion: (versionId: string) =>
+    invoke<NoteDocument>("restore_note_version", { versionId }),
+
+  getSystemProfile: () => invoke<SystemProfile>("get_system_profile"),
+
+  writeAutoBackup: () => invoke<string>("write_auto_backup"),
+
+  rebuildDatabase: () => invoke<VaultStats>("rebuild_database"),
 
   createFolder: (path: string) => invoke<void>("create_folder", { path }),
 

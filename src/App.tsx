@@ -40,6 +40,7 @@ export default function App() {
     openSpecialTab,
     cycleEditorMode,
     updateSettings,
+    pomodoroRunning,
     tickPomodoro,
   } = useNexusStore();
 
@@ -70,13 +71,14 @@ export default function App() {
     root.style.setProperty("--crimson", settings.secondaryAccentColor || "#C93B4B");
   }, [settings.theme, settings.themePreset, settings.accentColor, settings.secondaryAccentColor]);
 
-  // Pomodoro tick
+  // Pomodoro tick only while active to avoid unnecessary wakeups when idle
   useEffect(() => {
+    if (!pomodoroRunning) return;
     const timer = setInterval(() => {
       tickPomodoro();
     }, 1000);
     return () => clearInterval(timer);
-  }, [tickPomodoro]);
+  }, [pomodoroRunning, tickPomodoro]);
 
   // Toast auto-dismiss
   useEffect(() => {
@@ -159,10 +161,16 @@ export default function App() {
     );
   }
 
+  const safeCustomCss = (settings.customCss || "")
+    .replace(/<\/style/gi, "")
+    .replace(/@import\b/gi, "/* blocked-import */")
+    .replace(/expression\s*\(/gi, "/* blocked */(")
+    .replace(/javascript\s*:/gi, "/* blocked */:");
+
   return (
     <div className="flex h-screen w-screen flex-col overflow-hidden bg-[var(--bg-primary)] text-[var(--text-primary)]">
-      {(pluginCss || settings.customCss) && (
-        <style>{`${pluginCss}\n${settings.customCss}`}</style>
+      {(pluginCss || safeCustomCss) && (
+        <style>{`${pluginCss}\n${safeCustomCss}`}</style>
       )}
 
       <TitleTabsBar />
