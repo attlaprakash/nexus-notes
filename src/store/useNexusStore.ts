@@ -248,9 +248,17 @@ export const useNexusStore = create<NexusState>((set, get) => ({
         nexusApi.getSystemProfile().catch(() => null),
       ]);
 
+      const isNarrowViewport =
+        typeof window !== "undefined" && window.innerWidth < 768;
       const mergedSettings: WorkspaceSettings = {
         ...DEFAULT_SETTINGS,
         ...res.settings,
+        leftSidebarOpen: isNarrowViewport
+          ? false
+          : res.settings?.leftSidebarOpen ?? DEFAULT_SETTINGS.leftSidebarOpen,
+        rightSidebarOpen: isNarrowViewport
+          ? false
+          : res.settings?.rightSidebarOpen ?? DEFAULT_SETTINGS.rightSidebarOpen,
         keybindings: {
           ...DEFAULT_SETTINGS.keybindings,
           ...(res.settings?.keybindings ?? {}),
@@ -381,10 +389,13 @@ export const useNexusStore = create<NexusState>((set, get) => ({
           ? existing.map((t) => (t.id === tabId ? newTab : t))
           : [...existing, newTab];
 
+        const isNarrow =
+          typeof window !== "undefined" && window.innerWidth < 768;
         const nextSettings: WorkspaceSettings = {
           ...s.settings,
           [key]: nextTabs,
           [activeKey]: tabId,
+          leftSidebarOpen: isNarrow ? false : s.settings.leftSidebarOpen,
           splitPaneEnabled:
             pane === "secondary" ? true : s.settings.splitPaneEnabled,
         };

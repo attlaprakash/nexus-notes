@@ -118,11 +118,14 @@ impl NexusDb {
 
         // Quarantine corrupt DB & WAL/SHM files and rebuild cleanly
         let stamp = Utc::now().format("%Y%m%d%H%M%S");
+        let base_name = db_path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("nexus.db");
         for suffix in ["", "-wal", "-shm"] {
-            let src = Path::new(&format!("{}{}", db_path.display(), suffix)).to_path_buf();
+            let src = db_path.with_file_name(format!("{base_name}{suffix}"));
             if src.exists() {
-                let dst = Path::new(&format!("{}.corrupt.{}{}", db_path.display(), stamp, suffix))
-                    .to_path_buf();
+                let dst = db_path.with_file_name(format!("{base_name}.corrupt.{stamp}{suffix}"));
                 if let Err(e) = std::fs::rename(&src, &dst) {
                     warn!("Quarantine rename failed on {} ({e}); copying instead", src.display());
                     let _ = std::fs::copy(&src, &dst);

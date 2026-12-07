@@ -1,8 +1,8 @@
 # Nexus Notes
 
-**Nexus Notes** is a fast, local-first desktop knowledge management application combining **Obsidian-style networked Markdown notes**, **Notion-inspired databases, slash commands, and page customization**, **finance & daily task tracking**, and a **full interactive calendar**—powered by a **Rust + Tauri 2** backend and a **React + TypeScript + CodeMirror 6** frontend.
+**Nexus Notes** is a fast, local-first desktop and Android knowledge management application combining **Obsidian-style networked Markdown notes**, **Notion-inspired databases, slash commands, and page customization**, **finance & daily task tracking**, and a **full interactive calendar**—powered by a **Rust + Tauri 2** backend and a **React + TypeScript + CodeMirror 6** frontend.
 
-Everything is stored **100% locally on your computer** as plain, portable `.md` and `.canvas` files—no cloud lock-in, no subscriptions, and instant offline performance.
+Everything is stored **100% locally on your device** as plain, portable `.md` and `.canvas` files—no cloud lock-in, no subscriptions, and instant offline performance.
 
 ---
 
@@ -10,12 +10,13 @@ Everything is stored **100% locally on your computer** as plain, portable `.md` 
 
 1. [Visual Design & Themes](#visual-design--themes)
 2. [Core Capabilities](#core-capabilities)
-3. [Where Your Data Is Stored](#where-your-data-is-stored)
-4. [Quick Start (Running the Portable App)](#quick-start-running-the-portable-app)
-5. [Default Keyboard Shortcuts](#default-keyboard-shortcuts)
-6. [Architecture & Project Structure](#architecture--project-structure)
-7. [Building & Testing From Source](#building--testing-from-source)
-8. [Updating & Publishing Releases on GitHub](#updating--publishing-releases-on-github)
+3. [Performance, Low-Resource & Data Safety](#performance-low-resource--data-safety)
+4. [Where Your Data Is Stored](#where-your-data-is-stored)
+5. [Quick Start (Windows Installer, Portable & Android APK)](#quick-start-windows-installer-portable--android-apk)
+6. [Default Keyboard Shortcuts](#default-keyboard-shortcuts)
+7. [Architecture & Project Structure](#architecture--project-structure)
+8. [Building & Testing From Source](#building--testing-from-source)
+9. [Updating & Publishing Releases on GitHub](#updating--publishing-releases-on-github)
 
 ---
 
@@ -92,22 +93,41 @@ Open the **Calendar** (`Ctrl+Shift+C`) for a combined Notion Calendar + Obsidian
 
 ---
 
-## Where Your Data Is Stored
+## Performance, Low-Resource & Data Safety
 
-- **Default Vault Folder:** `Documents\NexusNotesVault` (for example, `C:\Users\<YourName>\Documents\NexusNotesVault` on Windows). You can switch to any folder on your disk or cloud-synced drive via the folder button in the top bar or **Settings → Data & Integrity → Switch Vault**.
-- **Plain Markdown & Canvas Files:** Stored directly inside your vault folder so your notes remain readable in any editor.
-- **Local Indexes (`<YourVault>\.nexus\`):**
-  - `nexus.db` — SQLite metadata, resolved links, backlinks, tags, bookmarks, and workspace settings.
-  - `tantivy_index/` — Tantivy full-text search index.
-- **Live File Watcher:** External edits to `.md` files in your vault folder are automatically detected via `notify` and reindexed.
+- **Performance Mode (`Auto` / `Balanced` / `Low-Resource 4GB`):** Configure in **Settings → Appearance**. Tunes Tantivy heap budgets (`15 MB` vs `24 MB`), SQLite cache size & connection pooling, indexing batch sizes, attachment caps (`5 MB` vs `25 MB`), LRU editor cache (`15` vs `40` notes), and high-scale HTML5 `<canvas>` rendering in the Knowledge Graph (`>350` nodes or low-resource mode).
+- **Large Vault Responsiveness:** Incremental startup syncing (`file_mtime_ns`, `file_size`, `content_hash`), multi-row batched SQLite upserts, virtualized File Explorer tree (`>120` visible rows), and lazy-loaded workspace tabs (`React.lazy`).
+- **External Conflict Protection:** Saves compare SHA-256 `contentHash` (`save_note_checked`) so external disk edits trigger a non-destructive **Reload / Keep Mine** banner instead of silent overwrites.
+- **Snapshot Version History & Auto-Recovery:** Automatic `note_versions` snapshots on save/conflict/restore, 1-click **Write Auto-Backup** (`.nexus/auto-backup.json`), and automatic `PRAGMA quick_check` SQLite corruption quarantine + full rebuild from Markdown files.
+- **Security Hardening:** Strict Tauri CSP, symlink escape checks, dangerous executable attachment blocking (`.exe`, `.ps1`, `.bat`, `.sh`, etc.), SVG/script/CSS injection filtering, and `http://`/`https://` canvas link validation.
 
 ---
 
-## Quick Start (Running the Portable App)
+## Where Your Data Is Stored
 
-1. Go to the [**Releases**](https://github.com/attlaprakash/nexus-notes/releases) page on GitHub.
-2. Download **`Nexus-Notes-Standalone.exe`** (single-file portable launcher) **or** **`Nexus-Notes-0.1.0-win64-portable.zip`** (extract and run `Nexus Notes.exe` beside `WebView2Loader.dll`).
-3. Double-click to launch—no installer required (uses Windows 10/11's built-in Microsoft Edge WebView2 Runtime).
+- **Default Vault Folder:**
+  - **Windows:** `Documents\NexusNotesVault` (for example, `C:\Users\<YourName>\Documents\NexusNotesVault` or `OneDrive\Documents\NexusNotesVault`).
+  - **Android:** App-private local storage (`NexusNotesVault` inside Android `files` directory so it works reliably under Android Scoped Storage).
+  - Desktop users can switch to any folder via the top bar or **Settings → Data & Integrity → Switch Vault**.
+- **Plain Markdown & Canvas Files:** Stored directly inside your vault folder so your notes remain readable in any editor.
+- **Local Indexes (`<YourVault>\.nexus\`):**
+  - `nexus.db` — SQLite WAL metadata, resolved links, backlinks, tags, bookmarks, version snapshots, and workspace settings.
+  - `tantivy_index/` — Tantivy full-text search index.
+- **Live File Watcher:** External edits to `.md` files in your desktop vault folder are automatically detected via `notify` and reindexed.
+
+---
+
+## Quick Start (Windows Installer, Portable & Android APK)
+
+1. Go to the [**Releases**](https://github.com/attlaprakash/nexus-notes/releases) page on GitHub (or use the packaged files in the workspace):
+2. **Windows Installer (Recommended — install/uninstall anywhere):**
+   - Download **`Nexus-Notes-0.1.0-x64-Setup.exe`** (`~8.7 MB`).
+   - Run the installer—it installs `Nexus Notes.exe` with `WebView2Loader.dll`, checks for WebView2 Runtime, adds Start Menu / Desktop shortcuts, and registers in **Windows Settings → Apps → Installed apps** for clean uninstall.
+3. **Windows Portable Zip (No installation required):**
+   - Download **`Nexus-Notes-0.1.0-win64-portable.zip`** and extract the **entire folder** (`Nexus Notes.exe` must remain next to `WebView2Loader.dll`).
+4. **Android APK:**
+   - Download **`Nexus-Notes-0.1.0-android.apk`** onto your Android phone/tablet (`arm64-v8a`), allow installing from your file manager/browser when prompted, and open **Nexus Notes**.
+   - On narrow mobile screens, sidebars open as slide-over drawers and auto-collapse when you select a note.
 
 ---
 
@@ -137,46 +157,54 @@ Rust handles all filesystem operations, path-traversal protection, atomic writes
 
 ```text
 nexus-notes/
-├── .github/workflows/release.yml   # Automated Windows release workflow on v* tags
+├── .github/workflows/
+│   ├── ci.yml                      # Cross-platform CI (Ubuntu, Windows, macOS)
+│   ├── stress-nightly.yml          # Nightly 10k-note / 50k-link stress suite
+│   └── release.yml                 # Automated Windows & Android release builds on v* tags
 ├── package.json                    # Frontend dependencies & Tauri scripts
 ├── src/
 │   ├── App.tsx                     # Root workspace, themes, shortcuts & watcher listener
 │   ├── components/
 │   │   ├── HomeHub.tsx             # Beginner start screen & onboarding checklist
 │   │   ├── HelpCenter.tsx          # 7 searchable built-in help articles
-│   │   ├── MarkdownEditor.tsx      # CodeMirror 6, slash menu, colors, covers, reading mode
+│   │   ├── MarkdownEditor.tsx      # CodeMirror 6, slash menu, colors, covers, conflict & history UI
 │   │   ├── DatabaseView.tsx        # Folder Table / Kanban / Gallery + Finance & Task totals
 │   │   ├── CalendarView.tsx        # Month / Week / Agenda calendar with date types
-│   │   ├── GraphView.tsx           # D3.js global & local interactive graph
+│   │   ├── GraphView.tsx           # D3.js SVG + high-scale HTML5 Canvas interactive graph
 │   │   ├── CanvasWorkspace.tsx     # React Flow infinite canvas (.canvas)
-│   │   ├── FileExplorer.tsx        # Nested tree, drag-and-drop, context menus
+│   │   ├── FileExplorer.tsx        # Virtualized tree, drag-and-drop, context menus
 │   │   ├── SearchPanel.tsx         # Tantivy full-text, fuzzy, phrase & tag search
-│   │   ├── LeftSidebar.tsx         # Activity ribbon & sidebar panels
+│   │   ├── LeftSidebar.tsx         # Responsive activity ribbon & sidebar panels
 │   │   ├── RightSidebar.tsx        # Backlinks, unlinked mentions, outline, properties, local graph
 │   │   ├── TitleTabsBar.tsx        # Top navigation bar & vault switcher
-│   │   ├── WorkspacePane.tsx       # Multi-tab & split-pane router
+│   │   ├── WorkspacePane.tsx       # Lazy-loaded multi-tab & split-pane router
 │   │   ├── CommandPalette.tsx      # Ctrl+P command launcher
 │   │   ├── QuickSwitcher.tsx       # Ctrl+O fast note finder
-│   │   ├── SettingsView.tsx        # Themes, shortcuts, plugins, backups & integrity
+│   │   ├── SettingsView.tsx        # Themes, Performance Mode, shortcuts, plugins, backups & recovery
 │   │   └── StatusBar.tsx           # Vault stats, word count & plugin status items
 │   ├── data/templates.ts           # Customizable starter templates
 │   ├── plugins/pluginSystem.ts     # Extensible plugin definitions
 │   ├── services/tauriClient.ts     # Typed Tauri invoke wrappers
-│   ├── store/useNexusStore.ts      # Zustand workspace state & auto-save
+│   ├── store/useNexusStore.ts      # Zustand workspace state, LRU cache, conflict checks & auto-save
 │   └── types/nexus.ts              # TypeScript domain models
 └── src-tauri/
     ├── Cargo.toml                  # Rust dependencies
-    ├── tauri.conf.json             # Tauri 2 window & bundle configuration
-    ├── migrations/0001_init.sql    # SQLite schema migration
+    ├── tauri.conf.json             # Tauri 2 window, CSP & bundle configuration
+    ├── migrations/
+    │   ├── 0001_init.sql           # Core SQLite schema
+    │   └── 0002_perf_and_history.sql # Fingerprints, task/excerpt cache & note_versions snapshots
+    ├── tests/
+    │   └── perf_and_stress.rs      # Conflict, recovery, security & 1k/10k-note stress suite
+    ├── gen/android/                # Tauri 2 Android Gradle project (generated via tauri android init)
     └── src/
-        ├── lib.rs                  # Tauri app setup & IPC command handlers
-        ├── vault.rs                # Vault lifecycle, watcher, database & calendar queries
+        ├── lib.rs                  # Tauri app setup, mobile paths & IPC command handlers
+        ├── vault.rs                # Vault lifecycle, incremental sync, conflict & version control
         ├── markdown.rs             # pulldown-cmark parser, callouts, sanitizer & link rewriter
-        ├── db.rs                   # SQLx SQLite pool, links/tags/graph queries
-        ├── search.rs               # Tantivy indexer & query engine
-        ├── security.rs             # Path traversal guard & atomic file writes
+        ├── db.rs                   # SQLx SQLite WAL pool, batch indexing & corruption recovery
+        ├── search.rs               # Tantivy indexer & candidate phrase lookup
+        ├── security.rs             # Path traversal, symlink & attachment guards + atomic writes
         ├── models.rs               # Strongly typed Serde data models
-        └── error.rs                # Structured NexusError types
+        └── error.rs                # Structured NexusError & Conflict types
 ```
 
 ---
@@ -187,8 +215,9 @@ nexus-notes/
 - **Node.js 20+**
 - **Rust (`rustup`)** + C/C++ build toolchain (Visual Studio Build Tools MSVC or WinLibs MinGW-w64 on Windows)
 - **WebView2 Runtime** (pre-installed on Windows 10/11)
+- *(Optional for Android APK)* **Java JDK 17**, **Android SDK (API 34) + NDK**, and `rustup target add aarch64-linux-android`
 
-### Commands (Windows PowerShell)
+### Desktop Commands (Windows PowerShell)
 
 ```powershell
 # 1. Install frontend packages
@@ -200,13 +229,27 @@ npm.cmd run tauri dev
 # 3. Typecheck and build the production frontend
 npm.cmd run build
 
-# 4. Run Rust unit & integration tests
+# 4. Run Rust unit, security, reliability & 1k/10k-note stress tests
 cd src-tauri
+cargo clippy --lib -- -D warnings
 cargo test --lib
+cargo test --release --test perf_and_stress -- --nocapture
 cd ..
 
-# 5. Build a production desktop executable / installer
-npm.cmd run tauri build
+# 5. Build Windows NSIS installer (Nexus Notes_0.1.0_x64-setup.exe)
+npm.cmd run tauri build -- --bundles nsis
+```
+
+### Android APK Commands (Windows PowerShell)
+
+```powershell
+$env:JAVA_HOME = "C:\Program Files\Java\jdk-17" # adjust to your JDK 17 path
+$env:ANDROID_HOME = "D:\AndroidSdk"
+$env:NDK_HOME = "D:\AndroidSdk\ndk\26.3.11579264"
+
+rustup target add aarch64-linux-android
+npm.cmd run tauri android init
+npm.cmd run tauri android build -- --apk --target aarch64
 ```
 
 ---
@@ -217,10 +260,10 @@ npm.cmd run tauri build
 2. Commit and push source changes:
    ```powershell
    git add .
-   git commit -m "Release v0.2.1"
+   git commit -m "Release v0.3.0"
    git push origin main
    ```
-3. **Automatic Cloud Build:** Push a version tag (`git tag v0.2.1; git push origin v0.2.1`) to trigger `.github/workflows/release.yml`, **or** upload your local `Nexus-Notes-Standalone.exe` directly via GitHub CLI:
+3. **Automatic Cloud Build:** Push a version tag (`git tag v0.3.0; git push origin v0.3.0`) to trigger `.github/workflows/release.yml`, **or** upload your local Windows Setup `.exe` and Android `.apk` via GitHub CLI:
    ```powershell
-   gh release create v0.2.1 .\Nexus-Notes-Standalone.exe --title "Nexus Notes v0.2.1" --notes "Release notes"
+   gh release create v0.3.0 .\Nexus-Notes-0.1.0-x64-Setup.exe .\Nexus-Notes-0.1.0-android.apk --title "Nexus Notes v0.3.0" --notes "Release notes"
    ```

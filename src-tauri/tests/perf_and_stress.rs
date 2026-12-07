@@ -199,15 +199,18 @@ async fn sqlite_corruption_recovery_from_markdown_source_of_truth() {
     assert_eq!(beta.backlinks.len(), 1);
     assert_eq!(beta.backlinks[0].source_path, "Alpha.md");
 
-    let has_corrupt_quarantine = fs::read_dir(dir.path().join(".nexus"))
+    let nexus_entries: Vec<String> = fs::read_dir(dir.path().join(".nexus"))
         .unwrap()
         .filter_map(|e| e.ok())
-        .any(|e| {
-            e.file_name()
-                .to_string_lossy()
-                .starts_with("nexus.db.corrupt.")
-        });
-    assert!(has_corrupt_quarantine, "Expected corrupt DB quarantine copy");
+        .map(|e| e.file_name().to_string_lossy().to_string())
+        .collect();
+    let has_corrupt_quarantine = nexus_entries
+        .iter()
+        .any(|name| name.starts_with("nexus.db.corrupt."));
+    assert!(
+        has_corrupt_quarantine,
+        "Expected corrupt DB quarantine copy in .nexus, found: {nexus_entries:?}"
+    );
 }
 
 #[tokio::test]

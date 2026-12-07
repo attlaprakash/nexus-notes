@@ -17,8 +17,9 @@ use notify::RecommendedWatcher;
 use serde::Serialize;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
-use tauri::{AppHandle, State};
+use tauri::{AppHandle, Manager, State};
 use tokio::sync::RwLock;
+use tracing::warn;
 use tracing_subscriber::EnvFilter;
 
 #[derive(Serialize)]
@@ -58,16 +59,27 @@ impl AppState {
     }
 }
 
-fn default_vault_dir() -> PathBuf {
+fn default_vault_dir(app: &AppHandle) -> PathBuf {
+    #[cfg(target_os = "android")]
+    {
+        if let Ok(local_dir) = app.path().app_local_data_dir() {
+            return local_dir.join("NexusNotesVault");
+        }
+        if let Ok(data_dir) = app.path().app_data_dir() {
+            return data_dir.join("NexusNotesVault");
+        }
+    }
     let base = dirs::document_dir()
         .or_else(dirs::home_dir)
+        .or_else(|| app.path().app_local_data_dir().ok())
+        .or_else(|| app.path().app_data_dir().ok())
         .unwrap_or_else(|| PathBuf::from("."));
     base.join("NexusNotesVault")
 }
 
 #[tauri::command]
-fn get_default_vault_path() -> NexusResult<String> {
-    Ok(default_vault_dir().to_string_lossy().to_string())
+fn get_default_vault_path(app: AppHandle) -> NexusResult<String> {
+    Ok(default_vault_dir(&app).to_string_lossy().to_string())
 }
 
 #[tauri::command]
@@ -80,17 +92,23 @@ async fn open_vault(
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
         .map(PathBuf::from)
-        .unwrap_or_else(default_vault_dir);
+        .unwrap_or_else(|| default_vault_dir(&app));
 
     let engine = Arc::new(VaultEngine::open_or_init(root.clone()).await?);
-    let watcher = engine.spawn_watcher(app)?;
+    let watcher = match engine.spawn_watcher(app) {
+        Ok(w) => Some(w),
+        Err(e) => {
+            warn!("File watcher unavailable on {}: {e}", root.display());
+            None
+        }
+    };
 
     {
         let mut eng_guard = state.engine.write().await;
         *eng_guard = Some(Arc::clone(&engine));
     }
     if let Ok(mut w_guard) = state.watcher.lock() {
-        *w_guard = Some(watcher);
+        *w_guard = watcher;
     }
 
     let settings = engine.get_settings().await?;

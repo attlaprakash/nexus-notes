@@ -5,12 +5,23 @@ dist-portable/
 *.zip
 *.exe
 *.msi
+*.apk
+*.idsig
 
 # Rust / Tauri
 src-tauri/target/
 src-tauri/gen/schemas/
+src-tauri/gen/android/.gradle/
+src-tauri/gen/android/build/
+src-tauri/gen/android/buildSrc/.gradle/
+src-tauri/gen/android/buildSrc/build/
+src-tauri/gen/android/app/build/
+src-tauri/gen/android/app/src/main/jniLibs/
+src-tauri/gen/android/local.properties
 src-tauri/.cargo/config.toml
 **/*.rs.bk
+*.jks
+*.keystore
 
 # Logs & OS
 *.log

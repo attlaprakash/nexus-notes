@@ -10,6 +10,7 @@ permissions:
 
 jobs:
   build-windows:
+    name: Windows Release Installer
     runs-on: windows-latest
     steps:
       - name: Checkout repository
@@ -24,7 +25,7 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
 
       - name: Install frontend dependencies
-        run: npm install
+        run: npm ci
 
       - name: Build Tauri application
         uses: tauri-apps/tauri-action@v0
@@ -33,6 +34,61 @@ jobs:
         with:
           tagName: ${{ github.ref_name }}
           releaseName: "Nexus Notes ${{ github.ref_name }}"
-          releaseBody: "Automated Windows release build for Nexus Notes."
+          releaseBody: "Automated Windows & Android release build for Nexus Notes."
           releaseDraft: false
           prerelease: false
+
+  build-android:
+    name: Android Release APK (arm64-v8a)
+    needs: build-windows
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: "npm"
+
+      - name: Setup Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: "temurin"
+          java-version: "17"
+
+      - name: Setup Android SDK & NDK
+        uses: android-actions/setup-android@v3
+        with:
+          packages: "platform-tools platforms;android-34 build-tools;34.0.0 ndk;26.3.11579264"
+
+      - name: Setup Rust + Android target
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build Android APK
+        env:
+          NDK_HOME: ${{ env.ANDROID_HOME }}/ndk/26.3.11579264
+        run: npm run tauri android build -- --apk --target aarch64 --ci
+
+      - name: Sign & Verify Release APK
+        run: |
+          UNSIGNED_APK="src-tauri/gen/android/app/build/outputs/apk/universal/release/app-universal-release-unsigned.apk"
+          ALIGNED_APK="/tmp/nexus-aligned.apk"
+          SIGNED_APK="Nexus-Notes-${{ github.ref_name }}-android.apk"
+          KEYSTORE="/tmp/nexus-ci.jks"
+          keytool -genkeypair -v -keystore "$KEYSTORE" -storepass android -keypass android -alias nexus -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Nexus Notes, O=Nexus, C=US"
+          "${ANDROID_HOME}/build-tools/34.0.0/zipalign" -f -p 4 "$UNSIGNED_APK" "$ALIGNED_APK"
+          "${ANDROID_HOME}/build-tools/34.0.0/apksigner" sign --ks "$KEYSTORE" --ks-pass pass:android --key-pass pass:android --ks-key-alias nexus --out "$SIGNED_APK" "$ALIGNED_APK"
+          "${ANDROID_HOME}/build-tools/34.0.0/apksigner" verify "$SIGNED_APK"
+
+      - name: Upload Android APK to Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.ref_name }}
+          files: Nexus-Notes-${{ github.ref_name }}-android.apk
