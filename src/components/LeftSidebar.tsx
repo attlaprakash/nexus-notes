@@ -94,7 +94,7 @@ export const LeftSidebar: React.FC = () => {
   );
 
   return (
-    <div className="relative flex h-full shrink-0 border-r border-[var(--border-color)] bg-[var(--bg-secondary)] max-md:fixed max-md:inset-y-10 max-md:left-0 max-md:z-30 max-md:max-w-[88vw] max-md:shadow-2xl">
+    <div className="relative flex h-full shrink-0 border-r border-[var(--border-color)] bg-[var(--bg-secondary)] max-md:fixed max-md:top-11 max-md:bottom-6 max-md:left-0 max-md:z-30 max-md:max-w-[88vw] max-md:shadow-2xl">
       {/* Left Activity Ribbon */}
       <div className="flex w-12 shrink-0 flex-col items-center justify-between border-r border-[var(--border-color)] bg-[var(--bg-primary)] py-2.5">
         <div className="flex flex-col items-center gap-1.5">

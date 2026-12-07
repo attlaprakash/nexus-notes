@@ -123,7 +123,7 @@ export const RightSidebar: React.FC = () => {
   return (
     <div
       style={{ width: `${settings.rightSidebarWidth}px` }}
-      className="relative flex h-full shrink-0 flex-col border-l border-[var(--border-color)] bg-[var(--bg-secondary)] max-md:fixed max-md:inset-y-10 max-md:right-0 max-md:z-30 max-md:max-w-[88vw] max-md:shadow-2xl"
+      className="relative flex h-full shrink-0 flex-col border-l border-[var(--border-color)] bg-[var(--bg-secondary)] max-md:fixed max-md:top-11 max-md:bottom-6 max-md:right-0 max-md:z-30 max-md:max-w-[88vw] max-md:shadow-2xl"
     >
       {/* Left-edge Resize Handle */}
       <div

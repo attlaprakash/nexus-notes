@@ -45,6 +45,7 @@ import {
   Lock,
   MoreHorizontal,
   Palette,
+  Pencil,
   Quote,
   Smile,
   Star,
@@ -207,6 +208,7 @@ export const MarkdownEditor: React.FC<MarkdownEditorProps> = ({ path }) => {
     removeBookmark,
     openNote,
     createNote,
+    renameOrMove,
     toggleTaskCheckbox,
     updateFrontmatter,
     jumpRequest,
@@ -239,7 +241,34 @@ export const MarkdownEditor: React.FC<MarkdownEditorProps> = ({ path }) => {
   const [historyOpen, setHistoryOpen] = useState(false);
   const [versions, setVersions] = useState<NoteVersionInfo[]>([]);
   const [embedContents, setEmbedContents] = useState<Record<string, string>>({});
+  const [renamingFile, setRenamingFile] = useState(false);
+  const [renameFileInput, setRenameFileInput] = useState("");
   const conflict = noteConflicts[path] ?? null;
+
+  const startRenameFile = () => {
+    const fileName = path.split("/").pop() ?? path;
+    setRenameFileInput(fileName.replace(/\.md$/i, ""));
+    setRenamingFile(true);
+    setPageMenuOpen(false);
+  };
+
+  const submitRenameFile = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const trimmed = renameFileInput.trim();
+    if (!trimmed) {
+      setRenamingFile(false);
+      return;
+    }
+    const parts = path.split("/");
+    parts.pop();
+    const folderPrefix = parts.length > 0 ? `${parts.join("/")}/` : "";
+    const withExt = trimmed.toLowerCase().endsWith(".md") ? trimmed : `${trimmed}.md`;
+    const nextPath = trimmed.includes("/") ? withExt : `${folderPrefix}${withExt}`;
+    setRenamingFile(false);
+    if (nextPath !== path) {
+      await renameOrMove(path, nextPath);
+    }
+  };
 
   const allNotes = useMemo(() => flattenNoteNames(fileTree), [fileTree]);
   const isBookmarked = useMemo(
@@ -1113,6 +1142,14 @@ export const MarkdownEditor: React.FC<MarkdownEditorProps> = ({ path }) => {
                     <Lock className="h-3.5 w-3.5" />
                   )}
                 </button>
+                <button
+                  type="button"
+                  onClick={startRenameFile}
+                  className="flex w-full items-center justify-between rounded bg-[var(--bg-primary)] px-2.5 py-1.5 hover:bg-[var(--bg-tertiary)]"
+                >
+                  <span>Rename File</span>
+                  <Pencil className="h-3.5 w-3.5 text-[var(--accent)]" />
+                </button>
               </div>
             )}
           </div>
@@ -1243,6 +1280,36 @@ export const MarkdownEditor: React.FC<MarkdownEditorProps> = ({ path }) => {
                 </div>
               )}
             </div>
+
+            {renamingFile ? (
+              <form onSubmit={submitRenameFile} className="inline-flex items-center gap-1">
+                <input
+                  autoFocus
+                  value={renameFileInput}
+                  onChange={(e) => setRenameFileInput(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Escape") setRenamingFile(false);
+                  }}
+                  placeholder="File name..."
+                  className="w-40 rounded bg-[var(--bg-primary)] px-2 py-0.5 text-[11px] text-[var(--text-primary)] outline-none ring-1 ring-[var(--accent)]"
+                />
+                <button
+                  type="submit"
+                  className="rounded bg-[var(--accent)] px-2 py-0.5 text-[11px] font-medium text-white"
+                >
+                  Save
+                </button>
+              </form>
+            ) : (
+              <button
+                type="button"
+                title="Rename note file"
+                onClick={startRenameFile}
+                className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] text-[var(--text-muted)] hover:bg-[var(--bg-tertiary)] hover:text-[var(--text-primary)]"
+              >
+                <Pencil className="h-3 w-3" /> Rename File
+              </button>
+            )}
           </div>
 
           <div className="flex flex-wrap items-center gap-1.5 text-[11px]">

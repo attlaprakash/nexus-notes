@@ -62,6 +62,7 @@ export const FileExplorer: React.FC = () => {
   const [draggedPath, setDraggedPath] = useState<string | null>(null);
   const [dragOverFolder, setDragOverFolder] = useState<string | null>(null);
   const listContainerRef = useRef<HTMLDivElement>(null);
+  const longPressTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [scrollTop, setScrollTop] = useState(0);
   const [viewportHeight, setViewportHeight] = useState(600);
 
@@ -249,6 +250,28 @@ export const FileExplorer: React.FC = () => {
           e.stopPropagation();
           setContextMenu({ x: e.clientX, y: e.clientY, entry });
         }}
+        onTouchStart={(e) => {
+          const touch = e.touches[0];
+          if (!touch) return;
+          if (longPressTimerRef.current) clearTimeout(longPressTimerRef.current);
+          const tx = touch.clientX;
+          const ty = touch.clientY;
+          longPressTimerRef.current = setTimeout(() => {
+            setContextMenu({ x: tx, y: ty, entry });
+          }, 500);
+        }}
+        onTouchEnd={() => {
+          if (longPressTimerRef.current) {
+            clearTimeout(longPressTimerRef.current);
+            longPressTimerRef.current = null;
+          }
+        }}
+        onTouchMove={() => {
+          if (longPressTimerRef.current) {
+            clearTimeout(longPressTimerRef.current);
+            longPressTimerRef.current = null;
+          }
+        }}
         style={{ paddingLeft: `${depth * 14 + 8}px` }}
         className={`group flex h-[28px] cursor-pointer items-center gap-1.5 rounded-md py-1 pr-2 text-[13px] transition-colors select-none ${
           isDropTarget
@@ -296,12 +319,12 @@ export const FileExplorer: React.FC = () => {
         )}
         <button
           type="button"
-          title="More options"
+          title="More options (Rename, Bookmark, Delete)"
           onClick={(e) => {
             e.stopPropagation();
             setContextMenu({ x: e.clientX, y: e.clientY, entry });
           }}
-          className="opacity-0 group-hover:opacity-100 rounded p-0.5 hover:bg-[var(--bg-primary)]"
+          className="opacity-75 group-hover:opacity-100 rounded p-1 hover:bg-[var(--bg-primary)]"
         >
           <MoreHorizontal className="h-3.5 w-3.5" />
         </button>
@@ -513,7 +536,10 @@ export const FileExplorer: React.FC = () => {
       {/* Context Menu */}
       {contextMenu && (
         <div
-          style={{ top: contextMenu.y, left: contextMenu.x }}
+          style={{
+            top: Math.min(contextMenu.y, Math.max(8, window.innerHeight - 280)),
+            left: Math.min(contextMenu.x, Math.max(8, window.innerWidth - 205)),
+          }}
           onClick={(e) => e.stopPropagation()}
           className="fixed z-50 w-48 rounded-lg border border-[var(--border-color)] bg-[var(--bg-secondary)] py-1 shadow-xl"
         >

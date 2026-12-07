@@ -10,6 +10,7 @@ import {
   LayoutTemplate,
   Palette,
   Paperclip,
+  Pencil,
   Plus,
   RefreshCw,
   Table2,
@@ -54,6 +55,7 @@ export const DatabaseView: React.FC<{ initialFolder?: string }> = ({
     settings,
     openNote,
     createNote,
+    renameOrMove,
     updateFrontmatter,
     toggleTaskCheckbox,
     setToast,
@@ -75,6 +77,8 @@ export const DatabaseView: React.FC<{ initialFolder?: string }> = ({
   const [tplTitle, setTplTitle] = useState("New Entry");
   const [tplBody, setTplBody] = useState(renderStarterTemplate(STARTER_TEMPLATES[1], "New Entry"));
   const [saveAsVaultTemplate, setSaveAsVaultTemplate] = useState(false);
+  const [renamingRecPath, setRenamingRecPath] = useState<string | null>(null);
+  const [renameRecInput, setRenameRecInput] = useState("");
 
   const folders = useMemo(() => collectFolders(fileTree), [fileTree]);
 
@@ -413,16 +417,71 @@ export const DatabaseView: React.FC<{ initialFolder?: string }> = ({
                     <React.Fragment key={rec.path}>
                       <tr className="hover:bg-[var(--bg-tertiary)]/50">
                         <td className="px-3 py-2">
-                          <button
-                            type="button"
-                            onClick={() => openNote(rec.path)}
-                            style={rowColor ? { color: rowColor } : undefined}
-                            className="flex items-center gap-1.5 font-medium hover:underline"
-                          >
-                            <span>{icon}</span>
-                            <span className="max-w-44 truncate">{rec.title}</span>
-                            <ExternalLink className="h-3 w-3 opacity-40" />
-                          </button>
+                          {renamingRecPath === rec.path ? (
+                            <form
+                              onSubmit={async (e) => {
+                                e.preventDefault();
+                                const trimmed = renameRecInput.trim();
+                                setRenamingRecPath(null);
+                                if (!trimmed) return;
+                                const parts = rec.path.split("/");
+                                parts.pop();
+                                const prefix = parts.length > 0 ? `${parts.join("/")}/` : "";
+                                const withExt = trimmed.toLowerCase().endsWith(".md")
+                                  ? trimmed
+                                  : `${trimmed}.md`;
+                                const nextPath = trimmed.includes("/")
+                                  ? withExt
+                                  : `${prefix}${withExt}`;
+                                if (nextPath !== rec.path) {
+                                  await renameOrMove(rec.path, nextPath);
+                                  await loadData();
+                                }
+                              }}
+                              className="flex items-center gap-1"
+                            >
+                              <input
+                                autoFocus
+                                value={renameRecInput}
+                                onChange={(e) => setRenameRecInput(e.target.value)}
+                                onKeyDown={(e) => {
+                                  if (e.key === "Escape") setRenamingRecPath(null);
+                                }}
+                                className="w-36 rounded bg-[var(--bg-primary)] px-1.5 py-0.5 text-xs outline-none ring-1 ring-[var(--accent)]"
+                              />
+                              <button
+                                type="submit"
+                                className="rounded bg-[var(--accent)] px-1.5 py-0.5 text-[10px] text-white"
+                              >
+                                OK
+                              </button>
+                            </form>
+                          ) : (
+                            <div className="flex items-center gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => openNote(rec.path)}
+                                style={rowColor ? { color: rowColor } : undefined}
+                                className="flex items-center gap-1.5 font-medium hover:underline"
+                              >
+                                <span>{icon}</span>
+                                <span className="max-w-44 truncate">{rec.title}</span>
+                                <ExternalLink className="h-3 w-3 opacity-40" />
+                              </button>
+                              <button
+                                type="button"
+                                title="Rename note file"
+                                onClick={() => {
+                                  const fname = rec.path.split("/").pop() ?? rec.path;
+                                  setRenamingRecPath(rec.path);
+                                  setRenameRecInput(fname.replace(/\.md$/i, ""));
+                                }}
+                                className="rounded p-1 text-[var(--text-muted)] hover:bg-[var(--bg-tertiary)] hover:text-[var(--text-primary)]"
+                              >
+                                <Pencil className="h-3 w-3" />
+                              </button>
+                            </div>
+                          )}
                         </td>
                         <td className="px-2.5 py-2">
                           <select

@@ -51,7 +51,7 @@ export const TitleTabsBar: React.FC = () => {
   };
 
   return (
-    <header className="flex h-11 shrink-0 items-center justify-between border-b border-[var(--border-color)] bg-[var(--bg-secondary)] px-3">
+    <header className="flex h-11 shrink-0 items-center justify-between gap-1.5 overflow-x-auto border-b border-[var(--border-color)] bg-[var(--bg-secondary)] px-2 sm:px-3">
       {/* Left controls + Brand */}
       <div className="flex items-center gap-2">
         <button
@@ -74,7 +74,7 @@ export const TitleTabsBar: React.FC = () => {
           <div className="flex h-6 w-6 items-center justify-center rounded-md bg-gradient-to-br from-[#2E7D5B] to-[#1D4E39] text-xs font-bold text-white shadow-sm ring-1 ring-[#C93B4B]/40">
             N
           </div>
-          <span className="text-xs font-semibold tracking-tight text-[var(--text-primary)]">
+          <span className="hidden sm:inline text-xs font-semibold tracking-tight text-[var(--text-primary)]">
             Nexus Notes
           </span>
         </button>
@@ -103,7 +103,7 @@ export const TitleTabsBar: React.FC = () => {
           <Search className="h-3.5 w-3.5 text-[var(--accent)]" />
           <span className="hidden md:inline">Jump to note or create...</span>
           <span className="md:hidden">Search...</span>
-          <kbd className="rounded bg-[var(--bg-tertiary)] px-1.5 py-0.5 text-[10px] text-[var(--text-secondary)]">
+          <kbd className="hidden sm:inline rounded bg-[var(--bg-tertiary)] px-1.5 py-0.5 text-[10px] text-[var(--text-secondary)]">
             {settings.keybindings.quickSwitcher}
           </kbd>
         </button>

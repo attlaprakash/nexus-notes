@@ -11,6 +11,7 @@ export const CommandPalette: React.FC = () => {
     updateSettings,
     createNote,
     createCanvasFile,
+    renameOrMove,
     openDailyNote,
     openDatabaseTab,
     openSpecialTab,
@@ -38,6 +39,42 @@ export const CommandPalette: React.FC = () => {
         run: () => {
           const stamp = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
           createNote(`Note-${stamp}.md`);
+        },
+      },
+      {
+        id: "rename-active-file",
+        label: "Rename Active Note or Canvas File",
+        category: "File",
+        run: () => {
+          const state = useNexusStore.getState();
+          const tabs =
+            state.activePane === "primary"
+              ? state.settings.openTabs
+              : state.settings.secondaryTabs;
+          const activeId =
+            state.activePane === "primary"
+              ? state.settings.activeTabId
+              : state.settings.secondaryActiveTabId;
+          const tab = tabs.find((t) => t.id === activeId);
+          if (!tab?.path || (tab.kind !== "note" && tab.kind !== "canvas")) {
+            setToast("Open a note or canvas file first to rename it");
+            return;
+          }
+          const currentName = tab.path.split("/").pop() ?? tab.path;
+          const entered = window.prompt("Rename file to:", currentName);
+          if (!entered || !entered.trim()) return;
+          const trimmed = entered.trim();
+          const parts = tab.path.split("/");
+          parts.pop();
+          const prefix = parts.length > 0 ? `${parts.join("/")}/` : "";
+          const ext = tab.kind === "canvas" ? ".canvas" : ".md";
+          const withExt = trimmed.toLowerCase().endsWith(ext)
+            ? trimmed
+            : `${trimmed}${ext}`;
+          const nextPath = trimmed.includes("/") ? withExt : `${prefix}${withExt}`;
+          if (nextPath !== tab.path) {
+            renameOrMove(tab.path, nextPath);
+          }
         },
       },
       {

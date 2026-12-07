@@ -21,6 +21,7 @@ import {
   FileText,
   Globe,
   Image as ImageIcon,
+  Pencil,
   Plus,
   Save,
   StickyNote,
@@ -191,7 +192,9 @@ function flattenMarkdownPaths(entries: FileEntry[]): string[] {
 }
 
 export const CanvasWorkspace: React.FC<{ path: string }> = ({ path }) => {
-  const { fileTree, openNote, settings, setToast } = useNexusStore();
+  const { fileTree, openNote, renameOrMove, settings, setToast } = useNexusStore();
+  const [renamingCanvas, setRenamingCanvas] = useState(false);
+  const [renameCanvasInput, setRenameCanvasInput] = useState("");
   const [nodes, setNodes, onNodesChange] = useNodesState<Node<CanvasCardData>>([]);
   const [edges, setEdges, onEdgesChange] = useEdgesState<Edge>([]);
   const [loaded, setLoaded] = useState(false);
@@ -404,7 +407,59 @@ export const CanvasWorkspace: React.FC<{ path: string }> = ({ path }) => {
       {/* Toolbar */}
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-color)] bg-[var(--bg-secondary)] px-3 py-2">
         <div className="flex items-center gap-2 text-xs font-medium text-[var(--text-primary)]">
-          <span>Canvas: {path}</span>
+          {renamingCanvas ? (
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                const trimmed = renameCanvasInput.trim();
+                setRenamingCanvas(false);
+                if (!trimmed) return;
+                const parts = path.split("/");
+                parts.pop();
+                const prefix = parts.length > 0 ? `${parts.join("/")}/` : "";
+                const withExt = trimmed.toLowerCase().endsWith(".canvas")
+                  ? trimmed
+                  : `${trimmed}.canvas`;
+                const nextPath = trimmed.includes("/") ? withExt : `${prefix}${withExt}`;
+                if (nextPath !== path) {
+                  await renameOrMove(path, nextPath);
+                }
+              }}
+              className="inline-flex items-center gap-1"
+            >
+              <input
+                autoFocus
+                value={renameCanvasInput}
+                onChange={(e) => setRenameCanvasInput(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Escape") setRenamingCanvas(false);
+                }}
+                className="w-40 rounded bg-[var(--bg-primary)] px-2 py-0.5 text-xs outline-none ring-1 ring-[var(--accent)]"
+              />
+              <button
+                type="submit"
+                className="rounded bg-[var(--accent)] px-2 py-0.5 text-[11px] text-white"
+              >
+                Save
+              </button>
+            </form>
+          ) : (
+            <>
+              <span>Canvas: {path}</span>
+              <button
+                type="button"
+                title="Rename Canvas File"
+                onClick={() => {
+                  const name = path.split("/").pop() ?? path;
+                  setRenameCanvasInput(name.replace(/\.canvas$/i, ""));
+                  setRenamingCanvas(true);
+                }}
+                className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] text-[var(--text-muted)] hover:bg-[var(--bg-tertiary)] hover:text-[var(--text-primary)]"
+              >
+                <Pencil className="h-3 w-3" /> Rename
+              </button>
+            </>
+          )}
         </div>
         <div className="flex flex-wrap items-center gap-1.5">
           <button
