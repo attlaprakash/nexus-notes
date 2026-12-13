@@ -9,6 +9,7 @@ import type {
   IntegrityReport,
   NoteDocument,
   NoteVersionInfo,
+  ReminderItem,
   RenameResult,
   SearchHit,
   SearchQuery,
@@ -169,4 +170,25 @@ export const nexusApi = {
 
   rescheduleNoteDate: (path: string, newDate: string) =>
     invoke<NoteDocument>("reschedule_note_date", { path, newDate }),
+
+  listReminders: (includeCompleted: boolean) =>
+    invoke<ReminderItem[]>("list_reminders", { includeCompleted }),
+
+  createReminder: (
+    title: string,
+    notePath: string | null,
+    dueAt: string,
+    recurrence: string
+  ) =>
+    invoke<ReminderItem>("create_reminder", {
+      title,
+      notePath,
+      dueAt,
+      recurrence,
+    }),
+
+  toggleReminder: (id: string) =>
+    invoke<ReminderItem | null>("toggle_reminder", { id }),
+
+  deleteReminder: (id: string) => invoke<void>("delete_reminder", { id }),
 };

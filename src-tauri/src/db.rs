@@ -1,7 +1,7 @@
 use crate::error::NexusResult;
 use crate::models::{
     BookmarkItem, GraphData, GraphEdge, GraphNode, HeadingInfo, LinkInfo, NoteVersionInfo,
-    ParsedMarkdown, TagCount, TaskItem, WorkspaceSettings,
+    ParsedMarkdown, ReminderItem, TagCount, TaskItem, WorkspaceSettings,
 };
 use chrono::Utc;
 use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, SqliteSynchronous};
@@ -1023,6 +1023,105 @@ impl NexusDb {
 
     pub fn parse_tasks_json(raw: &str) -> Vec<TaskItem> {
         serde_json::from_str(raw).unwrap_or_default()
+    }
+
+    pub async fn create_reminder(
+        &self,
+        title: &str,
+        note_path: Option<&str>,
+        due_at: &str,
+        recurrence: &str,
+    ) -> NexusResult<ReminderItem> {
+        let id = Uuid::new_v4().to_string();
+        let now = Utc::now().to_rfc3339();
+        let rec = match recurrence {
+            "daily" | "weekly" | "monthly" => recurrence,
+            _ => "none",
+        };
+        sqlx::query(
+            "INSERT INTO reminders (id, title, note_path, due_at, recurrence, completed, created_at, updated_at) VALUES (?, ?, ?, ?, ?, 0, ?, ?)",
+        )
+        .bind(&id)
+        .bind(title.trim())
+        .bind(note_path)
+        .bind(due_at)
+        .bind(rec)
+        .bind(&now)
+        .bind(&now)
+        .execute(&self.pool)
+        .await?;
+
+        Ok(ReminderItem {
+            id,
+            title: title.trim().to_string(),
+            note_path: note_path.map(|s| s.to_string()),
+            due_at: due_at.to_string(),
+            recurrence: rec.to_string(),
+            completed: false,
+            created_at: now.clone(),
+            updated_at: now,
+        })
+    }
+
+    pub async fn list_reminders(&self, include_completed: bool) -> NexusResult<Vec<ReminderItem>> {
+        let sql = if include_completed {
+            "SELECT id, title, note_path, due_at, recurrence, completed, created_at, updated_at FROM reminders ORDER BY completed ASC, due_at ASC"
+        } else {
+            "SELECT id, title, note_path, due_at, recurrence, completed, created_at, updated_at FROM reminders WHERE completed = 0 ORDER BY due_at ASC"
+        };
+        let rows = sqlx::query(sql).fetch_all(&self.pool).await?;
+        Ok(rows
+            .into_iter()
+            .map(|r| ReminderItem {
+                id: r.get("id"),
+                title: r.get("title"),
+                note_path: r.get("note_path"),
+                due_at: r.get("due_at"),
+                recurrence: r.get("recurrence"),
+                completed: r.get::<i64, _>("completed") != 0,
+                created_at: r.get("created_at"),
+                updated_at: r.get("updated_at"),
+            })
+            .collect())
+    }
+
+    pub async fn toggle_reminder(&self, id: &str) -> NexusResult<Option<ReminderItem>> {
+        let row = sqlx::query(
+            "SELECT id, title, note_path, due_at, recurrence, completed, created_at, updated_at FROM reminders WHERE id = ?",
+        )
+        .bind(id)
+        .fetch_optional(&self.pool)
+        .await?;
+        let Some(r) = row else {
+            return Ok(None);
+        };
+        let completed = r.get::<i64, _>("completed") == 0;
+        let updated_at = Utc::now().to_rfc3339();
+        sqlx::query("UPDATE reminders SET completed = ?, updated_at = ? WHERE id = ?")
+            .bind(if completed { 1i64 } else { 0i64 })
+            .bind(&updated_at)
+            .bind(id)
+            .execute(&self.pool)
+            .await?;
+
+        Ok(Some(ReminderItem {
+            id: r.get("id"),
+            title: r.get("title"),
+            note_path: r.get("note_path"),
+            due_at: r.get("due_at"),
+            recurrence: r.get("recurrence"),
+            completed,
+            created_at: r.get("created_at"),
+            updated_at,
+        }))
+    }
+
+    pub async fn delete_reminder(&self, id: &str) -> NexusResult<()> {
+        sqlx::query("DELETE FROM reminders WHERE id = ?")
+            .bind(id)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
     }
 }
 

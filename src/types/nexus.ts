@@ -282,3 +282,14 @@ export interface VaultInitResult {
   settings: WorkspaceSettings;
   tree: FileEntry[];
 }
+
+export interface ReminderItem {
+  id: string;
+  title: string;
+  notePath: string | null;
+  dueAt: string;
+  recurrence: "none" | "daily" | "weekly" | "monthly" | string;
+  completed: boolean;
+  createdAt: string;
+  updatedAt: string;
+}

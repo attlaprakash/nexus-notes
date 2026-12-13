@@ -1,6 +1,15 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import * as d3 from "d3";
-import { EyeOff, Filter, GitFork, RefreshCw, Search } from "lucide-react";
+import {
+  EyeOff,
+  Filter,
+  GitFork,
+  RefreshCw,
+  RotateCcw,
+  Search,
+  ZoomIn,
+  ZoomOut,
+} from "lucide-react";
 import { nexusApi } from "../services/tauriClient";
 import { isLowResourceEffective, useNexusStore } from "../store/useNexusStore";
 import type { GraphData, GraphNode } from "../types/nexus";
@@ -23,6 +32,10 @@ export const GraphView: React.FC<GraphViewProps> = ({
   const svgRef = useRef<SVGSVGElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
+  const zoomControlsRef = useRef<{
+    zoomBy: (factor: number) => void;
+    reset: () => void;
+  } | null>(null);
 
   const [graphData, setGraphData] = useState<GraphData>({
     nodes: [],
@@ -31,6 +44,7 @@ export const GraphView: React.FC<GraphViewProps> = ({
   const [depth, setDepth] = useState<number>(localRoot ? 2 : 1);
   const [hideOrphans, setHideOrphans] = useState(false);
   const [includeUnresolved, setIncludeUnresolved] = useState(true);
+  const [nodeLimit, setNodeLimit] = useState<number>(compact ? 150 : 300);
   const [searchText, setSearchText] = useState("");
   const [tagFilter, setTagFilter] = useState("");
   const [folderFilter, setFolderFilter] = useState("");
@@ -62,23 +76,40 @@ export const GraphView: React.FC<GraphViewProps> = ({
 
   const filteredData = useMemo(() => {
     const q = searchText.trim().toLowerCase();
-    if (!q) return graphData;
-    const matchedIds = new Set(
-      graphData.nodes
-        .filter(
+    let candidateNodes = q
+      ? graphData.nodes.filter(
           (n) =>
             n.title.toLowerCase().includes(q) ||
             n.path.toLowerCase().includes(q)
         )
-        .map((n) => n.id)
-    );
+      : graphData.nodes;
+
+    const totalNodes = candidateNodes.length;
+    if (nodeLimit > 0 && candidateNodes.length > nodeLimit) {
+      candidateNodes = [...candidateNodes]
+        .sort((a, b) => {
+          if (localRoot && a.path === localRoot) return -1;
+          if (localRoot && b.path === localRoot) return 1;
+          return b.linkCount - a.linkCount;
+        })
+        .slice(0, nodeLimit);
+    }
+
+    const keptIds = new Set(candidateNodes.map((n) => n.id));
     return {
-      nodes: graphData.nodes.filter((n) => matchedIds.has(n.id)),
+      nodes: candidateNodes,
       edges: graphData.edges.filter(
-        (e) => matchedIds.has(e.source) && matchedIds.has(e.target)
+        (e) => keptIds.has(e.source) && keptIds.has(e.target)
       ),
+      totalNodes,
     };
-  }, [graphData, searchText]);
+  }, [graphData, searchText, nodeLimit, localRoot]);
+
+  const hoveredNode = useMemo(
+    () =>
+      hoveredId ? filteredData.nodes.find((n) => n.id === hoveredId) ?? null : null,
+    [hoveredId, filteredData.nodes]
+  );
 
   const lowResource = isLowResourceEffective(settings, systemProfile);
   const useCanvasRenderer = lowResource || filteredData.nodes.length > 350;
@@ -155,19 +186,28 @@ export const GraphView: React.FC<GraphViewProps> = ({
         ctx.translate(transform.x, transform.y);
         ctx.scale(transform.k, transform.k);
 
+        const accent = settings.accentColor || "#2E7D5B";
         const neighbors = localHoverId ? adjacency.get(localHoverId) ?? new Set<string>() : null;
         for (const l of links) {
           const s = l.source as SimNode;
           const t = l.target as SimNode;
           const active = localHoverId && (s.id === localHoverId || t.id === localHoverId);
+          ctx.save();
           ctx.beginPath();
           ctx.moveTo(s.x ?? 0, s.y ?? 0);
           ctx.lineTo(t.x ?? 0, t.y ?? 0);
-          ctx.strokeStyle = active
-            ? settings.accentColor || "#2E7D5B"
-            : "rgba(100,116,139," + (localHoverId ? "0.1" : "0.42") + ")";
-          ctx.lineWidth = (active ? 1.8 : 1) / Math.max(transform.k, 0.5);
+          if (active) {
+            ctx.shadowColor = accent;
+            ctx.shadowBlur = 10;
+            ctx.strokeStyle = accent;
+            ctx.lineWidth = 2.2 / Math.max(transform.k, 0.5);
+          } else {
+            ctx.strokeStyle =
+              "rgba(100,116,139," + (localHoverId ? "0.1" : "0.45") + ")";
+            ctx.lineWidth = 1 / Math.max(transform.k, 0.5);
+          }
           ctx.stroke();
+          ctx.restore();
         }
 
         const showLabels = transform.k >= 0.9 || nodes.length <= 250;
@@ -178,8 +218,14 @@ export const GraphView: React.FC<GraphViewProps> = ({
           const x = n.x ?? 0;
           const y = n.y ?? 0;
           const r = 4.5 + Math.min(n.linkCount * 1.2, 10);
-          const highlighted = !localHoverId || n.id === localHoverId || Boolean(neighbors?.has(n.id));
-          ctx.globalAlpha = highlighted ? (n.isUnresolved ? 0.55 : 0.94) : 0.18;
+          const isHovered = n.id === localHoverId;
+          const highlighted = !localHoverId || isHovered || Boolean(neighbors?.has(n.id));
+          ctx.save();
+          ctx.globalAlpha = highlighted ? (n.isUnresolved ? 0.55 : 0.95) : 0.18;
+          if (isHovered || (localRoot && n.path === localRoot)) {
+            ctx.shadowColor = localRoot && n.path === localRoot ? "#f59e0b" : accent;
+            ctx.shadowBlur = isHovered ? 14 : 8;
+          }
           ctx.beginPath();
           ctx.arc(x, y, r, 0, Math.PI * 2);
           ctx.fillStyle =
@@ -189,9 +235,11 @@ export const GraphView: React.FC<GraphViewProps> = ({
               ? "#64748b"
               : n.isOrphan
               ? "#475569"
-              : settings.accentColor || "#2E7D5B";
+              : accent;
           ctx.fill();
-          if (showLabels || n.id === localHoverId) {
+          ctx.restore();
+          if (showLabels || isHovered) {
+            ctx.globalAlpha = highlighted ? 0.95 : 0.2;
             ctx.fillStyle = settings.theme === "light" ? "#1e293b" : "#cbd5e1";
             ctx.fillText(n.title, x, y + r + 11);
           }
@@ -209,6 +257,12 @@ export const GraphView: React.FC<GraphViewProps> = ({
           draw();
         });
       canvasSel.call(zoom);
+      zoomControlsRef.current = {
+        zoomBy: (factor: number) =>
+          canvasSel.transition().duration(180).call(zoom.scaleBy, factor),
+        reset: () =>
+          canvasSel.transition().duration(200).call(zoom.transform, d3.zoomIdentity),
+      };
 
       const pickNode = (clientX: number, clientY: number): SimNode | null => {
         const rect = canvasEl.getBoundingClientRect();
@@ -229,6 +283,7 @@ export const GraphView: React.FC<GraphViewProps> = ({
         const nextId = hit?.id ?? null;
         if (nextId !== localHoverId) {
           localHoverId = nextId;
+          setHoveredId(nextId);
           canvasEl.style.cursor = nextId ? "pointer" : "grab";
           draw();
         }
@@ -257,6 +312,22 @@ export const GraphView: React.FC<GraphViewProps> = ({
     const svg = d3.select(svgEl);
     svg.selectAll("*").remove();
 
+    const defs = svg.append("defs");
+    const glowFilter = defs
+      .append("filter")
+      .attr("id", "nexus-glow")
+      .attr("x", "-40%")
+      .attr("y", "-40%")
+      .attr("width", "180%")
+      .attr("height", "180%");
+    glowFilter
+      .append("feGaussianBlur")
+      .attr("stdDeviation", "3")
+      .attr("result", "coloredBlur");
+    const merge = glowFilter.append("feMerge");
+    merge.append("feMergeNode").attr("in", "coloredBlur");
+    merge.append("feMergeNode").attr("in", "SourceGraphic");
+
     const g = svg.append("g");
 
     const zoom = d3
@@ -266,6 +337,12 @@ export const GraphView: React.FC<GraphViewProps> = ({
         g.attr("transform", event.transform.toString());
       });
     svg.call(zoom);
+    zoomControlsRef.current = {
+      zoomBy: (factor: number) =>
+        svg.transition().duration(180).call(zoom.scaleBy, factor),
+      reset: () =>
+        svg.transition().duration(200).call(zoom.transform, d3.zoomIdentity),
+    };
 
     const linkSelection = g
       .append("g")
@@ -353,19 +430,30 @@ export const GraphView: React.FC<GraphViewProps> = ({
     (svgEl as unknown as { __updateHighlight?: (id: string | null) => void }).__updateHighlight =
       (activeId: string | null) => {
         if (!activeId) {
-          nodeSelection.attr("opacity", 1);
-          linkSelection.attr("stroke-opacity", 0.55).attr("stroke", "#64748b");
+          nodeSelection.attr("opacity", 1).attr("filter", null);
+          linkSelection
+            .attr("stroke-opacity", 0.55)
+            .attr("stroke", "#64748b")
+            .attr("stroke-width", 1.3)
+            .attr("filter", null);
           return;
         }
         const neighbors = adjacency.get(activeId) ?? new Set<string>();
-        nodeSelection.attr("opacity", (d) =>
-          d.id === activeId || neighbors.has(d.id) ? 1 : 0.18
-        );
+        nodeSelection
+          .attr("opacity", (d) =>
+            d.id === activeId || neighbors.has(d.id) ? 1 : 0.18
+          )
+          .attr("filter", (d) => (d.id === activeId ? "url(#nexus-glow)" : null));
         linkSelection
           .attr("stroke-opacity", (d) => {
             const s = (d.source as SimNode).id;
             const t = (d.target as SimNode).id;
             return s === activeId || t === activeId ? 0.95 : 0.08;
+          })
+          .attr("stroke-width", (d) => {
+            const s = (d.source as SimNode).id;
+            const t = (d.target as SimNode).id;
+            return s === activeId || t === activeId ? 2.2 : 1.1;
           })
           .attr("stroke", (d) => {
             const s = (d.source as SimNode).id;
@@ -373,6 +461,11 @@ export const GraphView: React.FC<GraphViewProps> = ({
             return s === activeId || t === activeId
               ? settings.accentColor || "#6366f1"
               : "#64748b";
+          })
+          .attr("filter", (d) => {
+            const s = (d.source as SimNode).id;
+            const t = (d.target as SimNode).id;
+            return s === activeId || t === activeId ? "url(#nexus-glow)" : null;
           });
       };
 
@@ -400,7 +493,11 @@ export const GraphView: React.FC<GraphViewProps> = ({
               : "Global Knowledge Graph"}
           </span>
           <span className="text-[11px] text-[var(--text-muted)]">
-            {filteredData.nodes.length} nodes · {filteredData.edges.length} edges
+            {filteredData.nodes.length}
+            {filteredData.totalNodes > filteredData.nodes.length
+              ? `/${filteredData.totalNodes}`
+              : ""}{" "}
+            nodes · {filteredData.edges.length} edges
           </span>
         </div>
 
@@ -480,6 +577,44 @@ export const GraphView: React.FC<GraphViewProps> = ({
             Unresolved
           </button>
 
+          <select
+            title="Node budget limit for fast rendering"
+            value={nodeLimit}
+            onChange={(e) => setNodeLimit(Number(e.target.value))}
+            className="rounded bg-[var(--bg-primary)] px-1.5 py-1 text-[11px] outline-none ring-1 ring-[var(--border-color)]"
+          >
+            <option value={150}>Top 150</option>
+            <option value={300}>Top 300</option>
+            <option value={0}>All nodes</option>
+          </select>
+
+          <div className="inline-flex items-center overflow-hidden rounded border border-[var(--border-color)] bg-[var(--bg-primary)]">
+            <button
+              type="button"
+              title="Zoom out"
+              onClick={() => zoomControlsRef.current?.zoomBy(0.8)}
+              className="p-1 text-[var(--text-secondary)] hover:bg-[var(--bg-tertiary)]"
+            >
+              <ZoomOut className="h-3.5 w-3.5" />
+            </button>
+            <button
+              type="button"
+              title="Reset view"
+              onClick={() => zoomControlsRef.current?.reset()}
+              className="border-x border-[var(--border-color)] p-1 text-[var(--text-secondary)] hover:bg-[var(--bg-tertiary)]"
+            >
+              <RotateCcw className="h-3.5 w-3.5" />
+            </button>
+            <button
+              type="button"
+              title="Zoom in"
+              onClick={() => zoomControlsRef.current?.zoomBy(1.25)}
+              className="p-1 text-[var(--text-secondary)] hover:bg-[var(--bg-tertiary)]"
+            >
+              <ZoomIn className="h-3.5 w-3.5" />
+            </button>
+          </div>
+
           <button
             type="button"
             title="Refresh graph"
@@ -501,6 +636,36 @@ export const GraphView: React.FC<GraphViewProps> = ({
           <canvas ref={canvasRef} className="h-full w-full" />
         ) : (
           <svg ref={svgRef} className="h-full w-full" />
+        )}
+
+        {hoveredNode && (
+          <div className="pointer-events-none absolute bottom-3 left-3 max-w-xs rounded-lg border border-[var(--border-color)] bg-[var(--bg-secondary)]/95 px-3 py-2 shadow-lg backdrop-blur-sm">
+            <div className="flex items-center justify-between gap-2">
+              <span className="truncate text-xs font-semibold text-[var(--text-primary)]">
+                {hoveredNode.title}
+              </span>
+              <span className="shrink-0 rounded bg-[var(--accent-soft)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--accent)]">
+                {hoveredNode.linkCount} links
+              </span>
+            </div>
+            <p className="mt-0.5 truncate text-[10px] text-[var(--text-muted)]">
+              {hoveredNode.isUnresolved
+                ? "Unresolved link — click node to create"
+                : hoveredNode.folder || "Vault root"}
+            </p>
+            {hoveredNode.tags.length > 0 && (
+              <div className="mt-1 flex flex-wrap gap-1">
+                {hoveredNode.tags.slice(0, 3).map((tag) => (
+                  <span
+                    key={tag}
+                    className="rounded bg-[var(--bg-primary)] px-1.5 py-0.5 text-[10px] text-[var(--text-secondary)]"
+                  >
+                    #{tag}
+                  </span>
+                ))}
+              </div>
+            )}
+          </div>
         )}
       </div>
     </div>

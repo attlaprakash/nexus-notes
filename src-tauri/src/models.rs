@@ -416,3 +416,16 @@ pub struct SystemProfile {
     pub os_name: String,
     pub recommended_mode: String,
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReminderItem {
+    pub id: String,
+    pub title: String,
+    pub note_path: Option<String>,
+    pub due_at: String,
+    pub recurrence: String,
+    pub completed: bool,
+    pub created_at: String,
+    pub updated_at: String,
+}

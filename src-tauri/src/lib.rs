@@ -9,8 +9,8 @@ pub mod vault;
 use crate::error::{NexusError, NexusResult};
 use crate::models::{
     BackupPayload, BookmarkItem, CalendarEntry, FileEntry, FolderDatabaseSummary, GraphData,
-    IntegrityReport, NoteDocument, NoteVersionInfo, RenameResult, SearchHit, SearchQuery,
-    SystemProfile, TagCount, VaultStats, WorkspaceSettings,
+    IntegrityReport, NoteDocument, NoteVersionInfo, ReminderItem, RenameResult, SearchHit,
+    SearchQuery, SystemProfile, TagCount, VaultStats, WorkspaceSettings,
 };
 use crate::vault::{detect_system_profile, VaultEngine};
 use notify::RecommendedWatcher;
@@ -69,6 +69,13 @@ fn default_vault_dir(app: &AppHandle) -> PathBuf {
             return data_dir.join("NexusNotesVault");
         }
     }
+    #[cfg(target_os = "windows")]
+    {
+        let chinna_vault = PathBuf::from(r"D:\chinna\vault");
+        if chinna_vault.exists() || PathBuf::from(r"D:\chinna").exists() {
+            return chinna_vault;
+        }
+    }
     let base = dirs::document_dir()
         .or_else(dirs::home_dir)
         .or_else(|| app.path().app_local_data_dir().ok())
@@ -94,7 +101,7 @@ async fn open_vault(
         .map(PathBuf::from)
         .unwrap_or_else(|| default_vault_dir(&app));
 
-    let engine = Arc::new(VaultEngine::open_or_init(root.clone()).await?);
+    let engine = Arc::new(VaultEngine::open_or_init_fast(root.clone(), Some(app.clone())).await?);
     let watcher = match engine.spawn_watcher(app) {
         Ok(w) => Some(w),
         Err(e) => {
@@ -487,6 +494,43 @@ async fn reschedule_note_date(
     eng.reschedule_note_date(&path, &new_date).await
 }
 
+#[tauri::command]
+async fn list_reminders(
+    state: State<'_, AppState>,
+    include_completed: bool,
+) -> NexusResult<Vec<ReminderItem>> {
+    let eng = state.get_engine().await?;
+    eng.list_reminders(include_completed).await
+}
+
+#[tauri::command]
+async fn create_reminder(
+    state: State<'_, AppState>,
+    title: String,
+    note_path: Option<String>,
+    due_at: String,
+    recurrence: String,
+) -> NexusResult<ReminderItem> {
+    let eng = state.get_engine().await?;
+    eng.create_reminder(&title, note_path.as_deref(), &due_at, &recurrence)
+        .await
+}
+
+#[tauri::command]
+async fn toggle_reminder(
+    state: State<'_, AppState>,
+    id: String,
+) -> NexusResult<Option<ReminderItem>> {
+    let eng = state.get_engine().await?;
+    eng.toggle_reminder(&id).await
+}
+
+#[tauri::command]
+async fn delete_reminder(state: State<'_, AppState>, id: String) -> NexusResult<()> {
+    let eng = state.get_engine().await?;
+    eng.delete_reminder(&id).await
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tracing_subscriber::fmt()
@@ -544,6 +588,10 @@ pub fn run() {
             list_database_records,
             get_calendar_entries,
             reschedule_note_date,
+            list_reminders,
+            create_reminder,
+            toggle_reminder,
+            delete_reminder,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Nexus Notes");

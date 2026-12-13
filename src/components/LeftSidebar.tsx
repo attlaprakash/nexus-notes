@@ -80,7 +80,7 @@ export const LeftSidebar: React.FC = () => {
       type="button"
       title={title}
       onClick={onClick}
-      className={`relative flex h-8 w-8 items-center justify-center rounded-lg transition ${
+      className={`relative flex h-8 w-8 shrink-0 items-center justify-center rounded-lg transition hover:scale-105 ${
         active
           ? "bg-[var(--accent-soft)] text-[var(--accent)]"
           : "text-[var(--text-muted)] hover:bg-[var(--bg-tertiary)] hover:text-[var(--text-primary)]"
@@ -94,9 +94,9 @@ export const LeftSidebar: React.FC = () => {
   );
 
   return (
-    <div className="relative flex h-full shrink-0 border-r border-[var(--border-color)] bg-[var(--bg-secondary)] max-md:fixed max-md:top-11 max-md:bottom-6 max-md:left-0 max-md:z-30 max-md:max-w-[88vw] max-md:shadow-2xl">
+    <div className="relative flex h-full shrink-0 border-r border-[var(--border-color)] bg-[var(--bg-secondary)] max-md:fixed max-md:top-14 max-md:bottom-6 max-md:left-0 max-md:z-30 max-md:max-w-[88vw] max-md:shadow-2xl">
       {/* Left Activity Ribbon */}
-      <div className="flex w-12 shrink-0 flex-col items-center justify-between border-r border-[var(--border-color)] bg-[var(--bg-primary)] py-2.5">
+      <div className="flex w-12 shrink-0 flex-col items-center justify-between gap-2 overflow-y-auto overflow-x-hidden border-r border-[var(--border-color)] bg-[var(--bg-primary)] py-2.5">
         <div className="flex flex-col items-center gap-1.5">
           {ribbonBtn(
             leftSidebarView === "files",

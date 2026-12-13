@@ -1,7 +1,9 @@
 import React, { useEffect, useMemo, useState } from "react";
 import {
+  Bell,
   Calendar as CalendarIcon,
   CalendarDays,
+  Check,
   CheckCircle2,
   ChevronLeft,
   ChevronRight,
@@ -10,10 +12,11 @@ import {
   ExternalLink,
   Plus,
   RefreshCw,
+  Trash2,
 } from "lucide-react";
 import { nexusApi } from "../services/tauriClient";
 import { useNexusStore } from "../store/useNexusStore";
-import type { CalendarEntry } from "../types/nexus";
+import type { CalendarEntry, ReminderItem } from "../types/nexus";
 
 interface DateTypeMeta {
   id: string;
@@ -94,6 +97,7 @@ export const CalendarView: React.FC = () => {
   const [viewMode, setViewMode] = useState<"month" | "week" | "agenda">("month");
   const [typeFilter, setTypeFilter] = useState<string>("all");
   const [entries, setEntries] = useState<CalendarEntry[]>([]);
+  const [reminders, setReminders] = useState<ReminderItem[]>([]);
   const [loading, setLoading] = useState(false);
   const [draggedPath, setDraggedPath] = useState<string | null>(null);
 
@@ -103,11 +107,22 @@ export const CalendarView: React.FC = () => {
   const [newTime, setNewTime] = useState("");
   const [newAmount, setNewAmount] = useState("");
 
+  // Quick-create reminder form
+  const [remTitle, setRemTitle] = useState("");
+  const [remTime, setRemTime] = useState("09:00");
+  const [remRecurrence, setRemRecurrence] = useState<
+    "none" | "daily" | "weekly" | "monthly"
+  >("none");
+
   const loadEntries = async () => {
     setLoading(true);
     try {
-      const list = await nexusApi.getCalendarEntries();
+      const [list, remList] = await Promise.all([
+        nexusApi.getCalendarEntries(),
+        nexusApi.listReminders(true),
+      ]);
       setEntries(list);
+      setReminders(remList);
     } catch (e) {
       console.error("Failed loading calendar", e);
     } finally {
@@ -243,7 +258,61 @@ export const CalendarView: React.FC = () => {
     setToast(`Rescheduled to ${targetIso}`);
   };
 
+  const remindersForDate = (iso: string): ReminderItem[] => {
+    return reminders.filter((r) => {
+      const dueDate = r.dueAt.slice(0, 10);
+      if (dueDate === iso) return true;
+      if (r.completed || iso < dueDate) return false;
+      if (r.recurrence === "daily") return true;
+      if (r.recurrence === "weekly") {
+        return (
+          new Date(`${dueDate}T00:00:00`).getDay() ===
+          new Date(`${iso}T00:00:00`).getDay()
+        );
+      }
+      if (r.recurrence === "monthly") {
+        return dueDate.slice(8, 10) === iso.slice(8, 10);
+      }
+      return false;
+    });
+  };
+
+  const pendingRemindersCount = useMemo(
+    () => reminders.filter((r) => !r.completed).length,
+    [reminders]
+  );
+
+  const handleCreateReminder = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const title = remTitle.trim();
+    if (!title) return;
+    const dueAt = remTime.trim() ? `${selectedDate} ${remTime.trim()}` : selectedDate;
+    await nexusApi.createReminder(
+      title,
+      null,
+      dueAt,
+      remRecurrence
+    );
+    setRemTitle("");
+    const remList = await nexusApi.listReminders(true);
+    setReminders(remList);
+    setToast(`Reminder saved for ${selectedDate}`);
+  };
+
+  const handleToggleReminder = async (id: string) => {
+    await nexusApi.toggleReminder(id);
+    const remList = await nexusApi.listReminders(true);
+    setReminders(remList);
+  };
+
+  const handleDeleteReminder = async (id: string) => {
+    await nexusApi.deleteReminder(id);
+    setReminders((prev) => prev.filter((r) => r.id !== id));
+    setToast("Reminder deleted");
+  };
+
   const selectedDayEntries = entriesForDate(selectedDate);
+  const selectedDayReminders = remindersForDate(selectedDate);
 
   return (
     <div className="flex h-full overflow-hidden bg-[var(--bg-primary)]">
@@ -296,6 +365,9 @@ export const CalendarView: React.FC = () => {
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            <span className="inline-flex items-center gap-1 rounded-full bg-[var(--accent-soft)] px-2.5 py-1 text-[11px] font-medium text-[var(--accent)]">
+              <Bell className="h-3 w-3" /> {pendingRemindersCount} Reminders
+            </span>
             <span className="inline-flex items-center gap-1 rounded-full bg-[var(--crimson-soft)] px-2.5 py-1 text-[11px] font-medium text-[#F28490]">
               <CreditCard className="h-3 w-3" /> Unpaid Bills: ${unpaidPaymentsTotal.toFixed(2)}
             </span>
@@ -373,6 +445,9 @@ export const CalendarView: React.FC = () => {
               <div className="grid flex-1 grid-cols-7 grid-rows-6 divide-x divide-y divide-[var(--border-color)]">
                 {monthGridDays.map((cell) => {
                   const dayEvents = entriesForDate(cell.iso);
+                  const dayReminders = remindersForDate(cell.iso).filter(
+                    (r) => !r.completed
+                  );
                   const isToday = cell.iso === todayIso;
                   const isSelected = cell.iso === selectedDate;
                   return (
@@ -399,11 +474,21 @@ export const CalendarView: React.FC = () => {
                         >
                           {cell.dayNum}
                         </span>
-                        {dayEvents.length > 0 && (
-                          <span className="text-[10px] text-[var(--text-muted)]">
-                            {dayEvents.length}
-                          </span>
-                        )}
+                        <div className="flex items-center gap-1">
+                          {dayReminders.length > 0 && (
+                            <span
+                              title={`${dayReminders.length} reminder(s)`}
+                              className="inline-flex items-center gap-0.5 rounded bg-[var(--accent-soft)] px-1 text-[9px] font-semibold text-[var(--accent)]"
+                            >
+                              🔔 {dayReminders.length}
+                            </span>
+                          )}
+                          {dayEvents.length > 0 && (
+                            <span className="text-[10px] text-[var(--text-muted)]">
+                              {dayEvents.length}
+                            </span>
+                          )}
+                        </div>
                       </div>
                       <div className="mt-1 space-y-0.5 overflow-y-auto">
                         {dayEvents.slice(0, 3).map((ev) => {
@@ -637,6 +722,108 @@ export const CalendarView: React.FC = () => {
             <Plus className="h-3.5 w-3.5" /> Add to Calendar
           </button>
         </form>
+
+        {/* Reminders Quick-Add & List */}
+        <div className="border-b border-[var(--border-color)] p-3 space-y-2">
+          <div className="flex items-center justify-between">
+            <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+              <Bell className="h-3 w-3 text-[var(--accent)]" /> Reminders ({selectedDayReminders.length})
+            </span>
+          </div>
+          <form onSubmit={handleCreateReminder} className="space-y-1.5">
+            <input
+              value={remTitle}
+              onChange={(e) => setRemTitle(e.target.value)}
+              placeholder="Quick reminder title..."
+              className="w-full rounded-md bg-[var(--bg-primary)] px-2.5 py-1 text-xs outline-none ring-1 ring-[var(--border-color)] focus:ring-[var(--accent)]"
+            />
+            <div className="grid grid-cols-3 gap-1">
+              <input
+                type="time"
+                value={remTime}
+                onChange={(e) => setRemTime(e.target.value)}
+                className="rounded-md bg-[var(--bg-primary)] px-1.5 py-1 text-[11px] outline-none ring-1 ring-[var(--border-color)]"
+              />
+              <select
+                value={remRecurrence}
+                onChange={(e) =>
+                  setRemRecurrence(
+                    e.target.value as "none" | "daily" | "weekly" | "monthly"
+                  )
+                }
+                className="rounded-md bg-[var(--bg-primary)] px-1.5 py-1 text-[11px] outline-none ring-1 ring-[var(--border-color)]"
+              >
+                <option value="none">Once</option>
+                <option value="daily">Daily</option>
+                <option value="weekly">Weekly</option>
+                <option value="monthly">Monthly</option>
+              </select>
+              <button
+                type="submit"
+                className="inline-flex items-center justify-center gap-1 rounded-md bg-[var(--accent)]/90 px-2 py-1 text-[11px] font-medium text-white hover:bg-[var(--accent)]"
+              >
+                <Plus className="h-3 w-3" /> Remind
+              </button>
+            </div>
+          </form>
+
+          {selectedDayReminders.length > 0 && (
+            <div className="max-h-36 space-y-1 overflow-y-auto pt-1">
+              {selectedDayReminders.map((r) => (
+                <div
+                  key={r.id}
+                  className="flex items-center justify-between gap-1.5 rounded-lg border border-[var(--border-color)] bg-[var(--bg-primary)] px-2 py-1.5 text-[11px]"
+                >
+                  <button
+                    type="button"
+                    onClick={() => handleToggleReminder(r.id)}
+                    title={r.completed ? "Mark incomplete" : "Mark completed"}
+                    className={`flex h-4 w-4 shrink-0 items-center justify-center rounded border ${
+                      r.completed
+                        ? "border-[var(--accent)] bg-[var(--accent)] text-white"
+                        : "border-[var(--border-color)]"
+                    }`}
+                  >
+                    {r.completed && <Check className="h-2.5 w-2.5" />}
+                  </button>
+                  <div className="min-w-0 flex-1">
+                    <div
+                      className={`truncate font-medium ${
+                        r.completed
+                          ? "line-through text-[var(--text-muted)]"
+                          : "text-[var(--text-primary)]"
+                      }`}
+                    >
+                      {r.title}
+                    </div>
+                    <div className="text-[10px] text-[var(--text-muted)]">
+                      {r.dueAt.slice(11) || "All day"}
+                      {r.recurrence !== "none" ? ` · ${r.recurrence}` : ""}
+                    </div>
+                  </div>
+                  {r.notePath && (
+                    <button
+                      type="button"
+                      title={`Open ${r.notePath}`}
+                      onClick={() => openNote(r.notePath!)}
+                      className="rounded p-1 text-[var(--text-muted)] hover:text-[var(--accent)]"
+                    >
+                      <ExternalLink className="h-3 w-3" />
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    title="Delete reminder"
+                    onClick={() => handleDeleteReminder(r.id)}
+                    className="rounded p-1 text-[var(--text-muted)] hover:text-[#F28490]"
+                  >
+                    <Trash2 className="h-3 w-3" />
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
 
         {/* Events & Checklists on Selected Day */}
         <div className="flex-1 overflow-y-auto p-3 space-y-2.5">

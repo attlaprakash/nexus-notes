@@ -6,8 +6,8 @@ use crate::markdown::{
 use crate::models::{
     BackupNoteEntry, BackupPayload, BookmarkItem, CalendarEntry, DatabaseRecord, FileEntry,
     FolderDatabaseSummary, GraphData, IntegrityReport, LinkInfo, NoteDocument, NoteVersionInfo,
-    RenameResult, SearchHit, SearchQuery, SystemProfile, TagCount, UnlinkedMention, VaultStats,
-    WorkspaceSettings,
+    ReminderItem, RenameResult, SearchHit, SearchQuery, SystemProfile, TagCount, UnlinkedMention,
+    VaultStats, WorkspaceSettings,
 };
 use crate::search::{NexusSearch, SearchBatchItem};
 use crate::security::{
@@ -41,6 +41,39 @@ pub struct VaultEngine {
 
 impl VaultEngine {
     pub async fn open_or_init(vault_root: PathBuf) -> NexusResult<Self> {
+        let (engine, needs_full_reindex) = Self::open_internal(vault_root).await?;
+        if needs_full_reindex {
+            engine.full_reindex().await?;
+        } else {
+            engine.incremental_sync().await?;
+        }
+        Ok(engine)
+    }
+
+    /// Fast startup path: returns immediately when DB + Tantivy exist, syncing changes in background.
+    pub async fn open_or_init_fast(
+        vault_root: PathBuf,
+        app_handle: Option<tauri::AppHandle>,
+    ) -> NexusResult<Self> {
+        let (engine, needs_full_reindex) = Self::open_internal(vault_root).await?;
+        if needs_full_reindex {
+            engine.full_reindex().await?;
+        } else {
+            let bg = engine.clone();
+            tauri::async_runtime::spawn(async move {
+                if let Ok((updated, deleted)) = bg.incremental_sync_counts().await {
+                    if updated > 0 || deleted > 0 {
+                        if let Some(app) = app_handle {
+                            let _ = app.emit("vault-changed", ());
+                        }
+                    }
+                }
+            });
+        }
+        Ok(engine)
+    }
+
+    async fn open_internal(vault_root: PathBuf) -> NexusResult<(Self, bool)> {
         fs::create_dir_all(&vault_root)?;
         let nexus_dir = vault_root.join(".nexus");
         fs::create_dir_all(&nexus_dir)?;
@@ -71,12 +104,7 @@ impl VaultEngine {
             low_resource: effective_low,
         };
 
-        if recovered || tantivy_fresh {
-            engine.full_reindex().await?;
-        } else {
-            engine.incremental_sync().await?;
-        }
-        Ok(engine)
+        Ok((engine, recovered || tantivy_fresh))
     }
 
     fn mark_internal_write(&self, rel_path: &str) {
@@ -150,6 +178,11 @@ impl VaultEngine {
     }
 
     pub async fn incremental_sync(&self) -> NexusResult<()> {
+        let _ = self.incremental_sync_counts().await?;
+        Ok(())
+    }
+
+    pub async fn incremental_sync_counts(&self) -> NexusResult<(usize, usize)> {
         let _guard = self.io_lock.write().await;
         let existing = self.db.list_note_fingerprints().await?;
         let mut live_paths = HashSet::with_capacity(existing.len());
@@ -232,7 +265,7 @@ impl VaultEngine {
             changed_count,
             deleted_count
         );
-        Ok(())
+        Ok((changed_count, deleted_count))
     }
 
     pub async fn full_reindex(&self) -> NexusResult<()> {
@@ -1530,6 +1563,30 @@ impl VaultEngine {
         self.update_frontmatter(rel_path, fm).await
     }
 
+    pub async fn create_reminder(
+        &self,
+        title: &str,
+        note_path: Option<&str>,
+        due_at: &str,
+        recurrence: &str,
+    ) -> NexusResult<ReminderItem> {
+        self.db
+            .create_reminder(title, note_path, due_at, recurrence)
+            .await
+    }
+
+    pub async fn list_reminders(&self, include_completed: bool) -> NexusResult<Vec<ReminderItem>> {
+        self.db.list_reminders(include_completed).await
+    }
+
+    pub async fn toggle_reminder(&self, id: &str) -> NexusResult<Option<ReminderItem>> {
+        self.db.toggle_reminder(id).await
+    }
+
+    pub async fn delete_reminder(&self, id: &str) -> NexusResult<()> {
+        self.db.delete_reminder(id).await
+    }
+
     pub async fn write_auto_backup(&self) -> NexusResult<String> {
         let backup = self.export_backup().await?;
         let json = serde_json::to_vec(&backup)?;
@@ -1810,5 +1867,32 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(moved.frontmatter.get("date").and_then(|v| v.as_str()), Some("2026-12-15"));
+    }
+
+    #[tokio::test]
+    async fn fast_open_and_reminders_crud() {
+        let dir = tempdir().unwrap();
+        let engine = VaultEngine::open_or_init_fast(dir.path().to_path_buf(), None)
+            .await
+            .unwrap();
+
+        let rem = engine
+            .create_reminder("Review weekly notes", Some("Welcome.md"), "2026-12-14 09:00", "weekly")
+            .await
+            .unwrap();
+        assert_eq!(rem.title, "Review weekly notes");
+        assert_eq!(rem.recurrence, "weekly");
+        assert!(!rem.completed);
+
+        let pending = engine.list_reminders(false).await.unwrap();
+        assert_eq!(pending.len(), 1);
+
+        let toggled = engine.toggle_reminder(&rem.id).await.unwrap().unwrap();
+        assert!(toggled.completed);
+        assert!(engine.list_reminders(false).await.unwrap().is_empty());
+        assert_eq!(engine.list_reminders(true).await.unwrap().len(), 1);
+
+        engine.delete_reminder(&rem.id).await.unwrap();
+        assert!(engine.list_reminders(true).await.unwrap().is_empty());
     }
 }

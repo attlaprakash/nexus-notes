@@ -51,7 +51,7 @@ export const TitleTabsBar: React.FC = () => {
   };
 
   return (
-    <header className="flex h-11 shrink-0 items-center justify-between gap-1.5 overflow-x-auto border-b border-[var(--border-color)] bg-[var(--bg-secondary)] px-2 sm:px-3">
+    <header className="flex h-11 max-md:h-14 shrink-0 items-center justify-between gap-1.5 overflow-x-auto border-b border-[var(--border-color)] bg-[var(--bg-secondary)] px-2 sm:px-3">
       {/* Left controls + Brand */}
       <div className="flex items-center gap-2">
         <button
